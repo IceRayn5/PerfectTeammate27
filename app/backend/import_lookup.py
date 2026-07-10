@@ -1,55 +1,88 @@
 import pandas as pd
 from pathlib import Path
 
+
 # ------------------------------------------------------------
 # Locate project root and ScoredOutput.xlsx safely
 # ------------------------------------------------------------
-# Current file = app/backend/import_lookup.py
-# project root = three parents up
+# Current file:
+#   app/backend/import_lookup.py
+#
+# Project root:
+#   three parents up
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 IMPORT_PATH = PROJECT_ROOT / "data" / "ScoredOutput.xlsx"
 
 _import_df = None
 
 
+def _empty_import_df() -> pd.DataFrame:
+    """
+    Return an empty import DataFrame with the expected Card ID index.
+
+    This allows the application to open before the user has imported and
+    scored a card list.
+    """
+    df = pd.DataFrame(columns=["Card ID"])
+    return df.set_index("Card ID", drop=False)
+
+
 # ------------------------------------------------------------
 # Load and clean ScoredOutput.xlsx
 # ------------------------------------------------------------
-def load_import_data(force_reload: bool = False):
+def load_import_data(force_reload: bool = False) -> pd.DataFrame:
     """
-    Loads ScoredOutput.xlsx, cleans column headers, and caches.
-    Ensures 'Card ID' is present and used as index.
+    Load ScoredOutput.xlsx, clean its column headers, and cache the result.
+
+    If ScoredOutput.xlsx does not exist yet, return an empty DataFrame.
+    This is expected on a new installation before the first card import.
     """
     global _import_df
 
     if _import_df is not None and not force_reload:
-        return _import_df
+        # If cached data exists, use it normally.
+        if not _import_df.empty:
+            return _import_df
+
+        # If the cached result is empty and the file still does not exist,
+        # continue returning the empty result.
+        if not IMPORT_PATH.exists():
+            return _import_df
+
+        # The file was created after the empty result was cached.
+        # Fall through and load it now.
 
     if not IMPORT_PATH.exists():
-        raise FileNotFoundError(f"ScoredOutput.xlsx not found at:\n{IMPORT_PATH}")
+        _import_df = _empty_import_df()
+        return _import_df
 
-    # Load sheet 0
-    df = pd.read_excel(IMPORT_PATH, sheet_name=0, header=0)
+    df = pd.read_excel(
+        IMPORT_PATH,
+        sheet_name=0,
+        header=0,
+    )
 
-    # Clean nasty Excel unicode header junk
+    # Clean Excel and Unicode header artifacts.
     df.columns = [
-        str(c)
+        str(column)
         .replace("\u00A0", " ")
         .replace("\u2007", " ")
         .replace("\u202F", " ")
         .strip()
-        for c in df.columns
+        for column in df.columns
     ]
 
-    # Verify expected key exists
     if "Card ID" not in df.columns:
         raise ValueError(
-            f"'Card ID' column not found. "
+            "'Card ID' column not found. "
             f"Available columns:\n{df.columns.tolist()}"
         )
 
-    # Use Card ID as canonical key
-    df = df.set_index("Card ID", drop=False)
+    # Use Card ID as the canonical lookup key.
+    df = df.set_index(
+        "Card ID",
+        drop=False,
+    )
 
     _import_df = df
     return df
@@ -60,26 +93,39 @@ def load_import_data(force_reload: bool = False):
 # ------------------------------------------------------------
 def get_card_name(card_id: str) -> str:
     """
-    Returns 'LastName, FirstName'
-    Falls back to title-based columns if needed.
+    Return the card name in 'LastName, FirstName' format.
+
+    Falls back to card-title columns when first and last names are
+    unavailable. Returns a blank string when no import data exists.
     """
     df = load_import_data()
 
-    if card_id not in df.index:
+    if df.empty or card_id not in df.index:
         return ""
 
     row = df.loc[card_id]
 
-    last = str(row.get("LastName", "")).strip()
-    first = str(row.get("FirstName", "")).strip()
+    last = str(
+        row.get("LastName", "")
+    ).strip()
+
+    first = str(
+        row.get("FirstName", "")
+    ).strip()
 
     if last or first:
         return f"{last}, {first}".strip(", ")
 
-    # Fallback card title
-    for col in ["//Card Title", "Card Title", "Title"]:
-        if col in df.columns:
-            title = str(row.get(col, "")).strip()
+    for column in [
+        "//Card Title",
+        "Card Title",
+        "Title",
+    ]:
+        if column in df.columns:
+            title = str(
+                row.get(column, "")
+            ).strip()
+
             if title:
                 return title
 
@@ -87,29 +133,55 @@ def get_card_name(card_id: str) -> str:
 
 
 def get_card_value(card_id: str) -> int:
-    """Safely returns the card's integer value."""
+    """
+    Return the card's integer value.
+
+    Returns zero when no import data exists or the card cannot be found.
+    """
     df = load_import_data()
 
-    if card_id not in df.index:
+    if df.empty or card_id not in df.index:
         return 0
 
     try:
-        return int(df.loc[card_id].get("Card Value", 0))
-    except Exception:
+        return int(
+            df.loc[card_id].get(
+                "Card Value",
+                0,
+            )
+        )
+    except (TypeError, ValueError):
         return 0
 
 
 def get_name_and_value(card_id: str):
-    return get_card_name(card_id), get_card_value(card_id)
+    """Return the card's name and value."""
+    return (
+        get_card_name(card_id),
+        get_card_value(card_id),
+    )
 
 
 def get_all_cards_with_names_and_values():
+    """
+    Return all imported cards as Card ID, name, and value tuples.
+
+    Returns an empty list when no scored import exists yet.
+    """
     df = load_import_data()
 
+    if df.empty:
+        return []
+
     results = []
+
     for card_id in df.index:
-        name = get_card_name(card_id)
-        value = get_card_value(card_id)
-        results.append((card_id, name, value))
+        results.append(
+            (
+                card_id,
+                get_card_name(card_id),
+                get_card_value(card_id),
+            )
+        )
 
     return results
