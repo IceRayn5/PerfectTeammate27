@@ -1,0 +1,1458 @@
+import customtkinter as ctk
+from typing import Dict, Any, List, Optional
+
+# Optional pandas import – not strictly required here, but kept for future use
+try:
+    import pandas as pd  # noqa: F401
+except ImportError:  # pragma: no cover
+    pd = None  # type: ignore
+
+
+# ---------------------------------------------------------------------------
+#  HELPER: CARD VALUE STYLING
+# ---------------------------------------------------------------------------
+
+def get_card_value_style(card_value: int) -> Dict[str, Any]:
+    """
+    Returns styling options (text_color, font tuple) based on the card value.
+    Used to color the entire row in the results tables.
+    """
+    base_font = ("Segoe UI", 14)
+    bold_font = ("Segoe UI", 14, "bold")
+    bold_italic_font = ("Segoe UI", 14, "bold", "italic")
+
+    if card_value >= 100:
+        # 100+ => purple, bold, italic
+        return {"text_color": "#b27bff", "font": bold_italic_font}
+    elif 90 <= card_value <= 99:
+        # Diamond
+        return {"text_color": "#389ECC", "font": base_font}
+    elif 80 <= card_value <= 89:
+        # Gold
+        return {"text_color": "#BEBA28", "font": base_font}
+    elif 70 <= card_value <= 79:
+        # Silver
+        return {"text_color": "#A6A6A6", "font": base_font}
+    elif 60 <= card_value <= 69:
+        # Bronze
+        return {"text_color": "#A8733E", "font": base_font}
+    elif 40 <= card_value <= 59:
+        # Iron
+        return {"text_color": "#808080", "font": base_font}
+    else:
+        # Below 40, default styling
+        return {"text_color": None, "font": base_font}
+
+
+# ---------------------------------------------------------------------------
+#  REGULAR ROSTER BUILDER FRAME
+# ---------------------------------------------------------------------------
+
+class RegularRosterBuilderFrame(ctk.CTkFrame):
+    """
+    Screen where the user sets filters and roster configuration
+    before building a regular roster.
+    """
+
+    def __init__(self, parent, controller):
+        super().__init__(parent)
+        self.controller = controller
+
+        # ------ GRID LAYOUT ------
+        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        # ------ HEADER ------
+        header_frame = ctk.CTkFrame(self)
+        header_frame.grid(row=0, column=0, sticky="ew", padx=20, pady=(20, 10))
+        header_frame.grid_columnconfigure(0, weight=1)
+        header_frame.grid_columnconfigure(1, weight=0)
+
+        title_label = ctk.CTkLabel(
+            header_frame,
+            text="Regular Roster Builder",
+            font=("Segoe UI", 24, "bold")
+        )
+        title_label.grid(row=0, column=0, sticky="w")
+
+        # Active profile label
+        profile_name = "Unknown"
+        if hasattr(self.controller, "get_active_profile_name"):
+            try:
+                profile_name = (
+                    self.controller.get_active_profile_name() or "Unknown"
+                )
+            except Exception:
+                profile_name = "Unknown"
+
+        self.profile_label = ctk.CTkLabel(
+            header_frame,
+            text=f"Profile: {profile_name}",
+            font=("Segoe UI", 14)
+        )
+        self.profile_label.grid(row=1, column=0, sticky="w", pady=(5, 0))
+
+        # Return to main menu button
+        main_menu_btn = ctk.CTkButton(
+            header_frame,
+            text="Return to Main Menu",
+            width=150,
+            command=self._on_return_to_main_menu
+        )
+        main_menu_btn.grid(
+            row=0,
+            column=1,
+            rowspan=2,
+            sticky="e",
+            padx=(10, 0)
+        )
+
+        # ------ FILTER + CONFIG AREA ------
+        body_frame = ctk.CTkFrame(self)
+        body_frame.grid(
+            row=1,
+            column=0,
+            sticky="nsew",
+            padx=20,
+            pady=(10, 10)
+        )
+
+        # Four columns: Owned | Card Level | Card Type | Year + Config
+        body_frame.grid_columnconfigure(0, weight=1)
+        body_frame.grid_columnconfigure(1, weight=1)
+        body_frame.grid_columnconfigure(2, weight=1)
+        body_frame.grid_columnconfigure(3, weight=1)
+        body_frame.grid_rowconfigure(0, weight=1)
+
+        # --- Column 1: Owned ---
+        owned_frame = ctk.CTkFrame(body_frame)
+        owned_frame.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=(10, 10),
+            pady=10
+        )
+        owned_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            owned_frame,
+            text="Owned",
+            font=("Segoe UI", 16, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(5, 5))
+
+        self.owned_var = ctk.StringVar(value="owned_only")
+
+        owned_only_rb = ctk.CTkRadioButton(
+            owned_frame,
+            text="Owned Only",
+            variable=self.owned_var,
+            value="owned_only",
+            command=self._on_filter_changed
+        )
+        owned_only_rb.grid(row=1, column=0, sticky="w", pady=2)
+
+        all_cards_rb = ctk.CTkRadioButton(
+            owned_frame,
+            text="All Cards",
+            variable=self.owned_var,
+            value="all_cards",
+            command=self._on_filter_changed
+        )
+        all_cards_rb.grid(row=2, column=0, sticky="w", pady=2)
+
+        # --- Column 2: Card Level ---
+        levels_frame = ctk.CTkFrame(body_frame)
+        levels_frame.grid(
+            row=0,
+            column=1,
+            sticky="nsew",
+            padx=(10, 10),
+            pady=10
+        )
+        levels_frame.grid_rowconfigure(1, weight=1)
+        levels_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            levels_frame,
+            text="Card Level",
+            font=("Segoe UI", 16, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(5, 5))
+
+        self.levels_scroll = ctk.CTkScrollableFrame(
+            levels_frame,
+            height=350
+        )
+        self.levels_scroll.grid(row=1, column=0, sticky="nsew")
+
+        self.card_level_options = [
+            "(A) Super Card",
+            "(B) Perfect",
+            "(C) High Diamond",
+            "(D) Low Diamond",
+            "(E) High Gold",
+            "(F) Low Gold",
+            "(G) High Silver",
+            "(H) Low Silver",
+            "(I) High Bronze",
+            "(J) Low Bronze",
+            "(K) High Iron",
+            "(L) Low Iron",
+        ]
+
+        self.level_vars: Dict[str, ctk.BooleanVar] = {}
+
+        for i, label in enumerate(self.card_level_options):
+            var = ctk.BooleanVar(value=True)
+            cb = ctk.CTkCheckBox(
+                self.levels_scroll,
+                text=label,
+                variable=var,
+                command=self._on_filter_changed
+            )
+            cb.grid(row=i, column=0, sticky="w", pady=2, padx=2)
+            self.level_vars[label] = var
+
+        levels_btn_frame = ctk.CTkFrame(levels_frame)
+        levels_btn_frame.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            pady=(5, 5)
+        )
+        levels_btn_frame.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(
+            levels_btn_frame,
+            text="Select All Levels",
+            command=self._select_all_levels,
+            height=28
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        ctk.CTkButton(
+            levels_btn_frame,
+            text="Clear All Levels",
+            command=self._clear_all_levels,
+            height=28
+        ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        # --- Column 3: Card Type ---
+        types_frame = ctk.CTkFrame(body_frame)
+        types_frame.grid(
+            row=0,
+            column=2,
+            sticky="nsew",
+            padx=(10, 10),
+            pady=10
+        )
+        types_frame.grid_rowconfigure(1, weight=1)
+        types_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            types_frame,
+            text="Card Type",
+            font=("Segoe UI", 16, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(5, 5))
+
+        self.types_scroll = ctk.CTkScrollableFrame(
+            types_frame,
+            height=350
+        )
+        self.types_scroll.grid(row=1, column=0, sticky="nsew")
+
+        self.card_type_options = [
+            "(A) MLB Live Card",
+            "(B) Negro League Star",
+            "(C) Rookie Sensation",
+            "(D) All-Time Legend",
+            "(E) Historical All-Star",
+            "(F) Future Legend",
+            "(G) Snapshot",
+            "(H) Unsung Heroes",
+            "(I) Hardware Heroes",
+            "(J) Veteran Presence",
+        ]
+
+        self.type_vars: Dict[str, ctk.BooleanVar] = {}
+
+        for i, label in enumerate(self.card_type_options):
+            var = ctk.BooleanVar(value=True)
+            cb = ctk.CTkCheckBox(
+                self.types_scroll,
+                text=label,
+                variable=var,
+                command=self._on_filter_changed
+            )
+            cb.grid(row=i, column=0, sticky="w", pady=2, padx=2)
+            self.type_vars[label] = var
+
+        types_btn_frame = ctk.CTkFrame(types_frame)
+        types_btn_frame.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            pady=(5, 5)
+        )
+        types_btn_frame.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(
+            types_btn_frame,
+            text="Select All Types",
+            command=self._select_all_types,
+            height=28
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        ctk.CTkButton(
+            types_btn_frame,
+            text="Clear All Types",
+            command=self._clear_all_types,
+            height=28
+        ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        # --- Column 4: Year Range & Config ---
+        right_frame = ctk.CTkFrame(body_frame)
+        right_frame.grid(
+            row=0,
+            column=3,
+            sticky="nsew",
+            padx=(10, 10),
+            pady=10
+        )
+        right_frame.grid_columnconfigure(0, weight=1)
+
+        # Year range
+        ctk.CTkLabel(
+            right_frame,
+            text="Year Range",
+            font=("Segoe UI", 16, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(5, 5))
+
+        yr_frame = ctk.CTkFrame(right_frame)
+        yr_frame.grid(row=1, column=0, sticky="ew")
+        yr_frame.grid_columnconfigure((0, 1), weight=1)
+
+        self.start_year_var = ctk.StringVar(value="1873")
+        self.end_year_var = ctk.StringVar(value="2026")
+
+        ctk.CTkLabel(
+            yr_frame,
+            text="Start Year:"
+        ).grid(row=0, column=0, sticky="w")
+
+        start_entry = ctk.CTkEntry(
+            yr_frame,
+            textvariable=self.start_year_var,
+            width=80
+        )
+        start_entry.grid(row=0, column=1, sticky="w", pady=2)
+        start_entry.bind(
+            "<FocusOut>",
+            lambda e: self._on_filter_changed()
+        )
+        start_entry.bind(
+            "<Return>",
+            lambda e: self._on_filter_changed()
+        )
+
+        ctk.CTkLabel(
+            yr_frame,
+            text="End Year:"
+        ).grid(row=1, column=0, sticky="w")
+
+        end_entry = ctk.CTkEntry(
+            yr_frame,
+            textvariable=self.end_year_var,
+            width=80
+        )
+        end_entry.grid(row=1, column=1, sticky="w", pady=2)
+        end_entry.bind(
+            "<FocusOut>",
+            lambda e: self._on_filter_changed()
+        )
+        end_entry.bind(
+            "<Return>",
+            lambda e: self._on_filter_changed()
+        )
+
+        ctk.CTkLabel(
+            right_frame,
+            text="Valid years: 1873 through 2026.",
+            font=("Segoe UI", 11)
+        ).grid(row=2, column=0, sticky="w", pady=(2, 8))
+
+        ctk.CTkButton(
+            right_frame,
+            text="Reset Years",
+            height=28,
+            command=self._reset_years
+        ).grid(row=3, column=0, sticky="w", pady=(0, 10))
+
+        # Roster configuration section
+        cfg_frame = ctk.CTkFrame(right_frame)
+        cfg_frame.grid(
+            row=4,
+            column=0,
+            sticky="nsew",
+            pady=(10, 5)
+        )
+        cfg_frame.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Roster Settings",
+            font=("Segoe UI", 16, "bold")
+        ).grid(
+            row=0,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(5, 10)
+        )
+
+        # Number of pitchers
+        ctk.CTkLabel(
+            cfg_frame,
+            text="# of Pitchers:"
+        ).grid(row=1, column=0, sticky="w")
+
+        self.num_pitchers_var = ctk.StringVar(value="12")
+
+        ctk.CTkEntry(
+            cfg_frame,
+            textvariable=self.num_pitchers_var,
+            width=60
+        ).grid(row=1, column=1, sticky="w", pady=2)
+
+        # Minimum starting pitchers
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Min SP:"
+        ).grid(row=2, column=0, sticky="w")
+
+        self.min_sp_var = ctk.StringVar(value="5")
+
+        ctk.CTkEntry(
+            cfg_frame,
+            textvariable=self.min_sp_var,
+            width=60
+        ).grid(row=2, column=1, sticky="w", pady=2)
+
+        # Minimum pitcher control
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Min Pitcher Control:"
+        ).grid(row=3, column=0, sticky="w")
+
+        self.min_control_var = ctk.StringVar(value="55")
+
+        ctk.CTkEntry(
+            cfg_frame,
+            textvariable=self.min_control_var,
+            width=60
+        ).grid(row=3, column=1, sticky="w", pady=2)
+
+        # DH yes/no
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Designated Hitter:"
+        ).grid(row=4, column=0, sticky="w", pady=(8, 2))
+
+        self.dh_var = ctk.StringVar(value="yes")
+
+        dh_frame = ctk.CTkFrame(cfg_frame)
+        dh_frame.grid(row=4, column=1, sticky="w")
+
+        ctk.CTkRadioButton(
+            dh_frame,
+            text="Yes",
+            variable=self.dh_var,
+            value="yes"
+        ).grid(row=0, column=0, padx=(0, 8))
+
+        ctk.CTkRadioButton(
+            dh_frame,
+            text="No",
+            variable=self.dh_var,
+            value="no"
+        ).grid(row=0, column=1)
+
+        # Variant limit
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Variant Limit:"
+        ).grid(row=5, column=0, sticky="w", pady=(8, 2))
+
+        self.variant_limit_var = ctk.StringVar(value="26")
+
+        ctk.CTkEntry(
+            cfg_frame,
+            textvariable=self.variant_limit_var,
+            width=60
+        ).grid(row=5, column=1, sticky="w", pady=2)
+
+        # Listed position maximums
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Listed Position Maximums",
+            font=("Segoe UI", 14, "bold")
+        ).grid(
+            row=6,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(12, 2)
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text=(
+                "Maximums only; the builder may take fewer.\n"
+                "Counts are based on primary/listed position."
+            ),
+            font=("Segoe UI", 11),
+            wraplength=260,
+            justify="left"
+        ).grid(
+            row=7,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(0, 6)
+        )
+
+        self.max_listed_catchers_var = ctk.StringVar(value="2")
+        self.max_listed_infielders_var = ctk.StringVar(value="7")
+        self.max_listed_outfielders_var = ctk.StringVar(value="5")
+        self.max_listed_dh_var = ctk.StringVar(value="1")
+        self.two_way_value_var = ctk.StringVar(value="0%")
+        self.minimum_ls_hitters_var = ctk.StringVar(
+            value="Doesn't Matter"
+        )
+        self.minimum_left_pitchers_var = ctk.StringVar(
+            value="Doesn't Matter"
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Max Listed C:"
+        ).grid(row=8, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.max_listed_catchers_var,
+            values=["2", "3", "4", "5"],
+            width=80
+        ).grid(row=8, column=1, sticky="w", pady=2)
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Max Listed IF:"
+        ).grid(row=9, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.max_listed_infielders_var,
+            values=["4", "5", "6", "7", "8", "9"],
+            width=80
+        ).grid(row=9, column=1, sticky="w", pady=2)
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Max Listed OF:"
+        ).grid(row=10, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.max_listed_outfielders_var,
+            values=["3", "4", "5", "6", "7"],
+            width=80
+        ).grid(row=10, column=1, sticky="w", pady=2)
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Max Listed DH:"
+        ).grid(row=11, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.max_listed_dh_var,
+            values=["0", "1", "2", "3"],
+            width=80
+        ).grid(row=11, column=1, sticky="w", pady=2)
+
+        # Two-way value
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Two-Way Value",
+            font=("Segoe UI", 14, "bold")
+        ).grid(
+            row=12,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(14, 2)
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="How much should two-way value matter?",
+            font=("Segoe UI", 11),
+            wraplength=260,
+            justify="left"
+        ).grid(
+            row=13,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(0, 6)
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Two-Way Value:"
+        ).grid(row=14, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.two_way_value_var,
+            values=[
+                "0%",
+                "10%",
+                "20%",
+                "30%",
+                "40%",
+                "50%",
+                "60%",
+                "70%",
+                "80%",
+                "90%",
+                "100%",
+            ],
+            width=90
+        ).grid(row=14, column=1, sticky="w", pady=2)
+
+        # Handedness
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Handedness",
+            font=("Segoe UI", 14, "bold")
+        ).grid(
+            row=15,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(14, 2)
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text=(
+                "Minimum number of left-handed or switch hitters.\n"
+                "Doesn't Matter keeps the best available roster."
+            ),
+            font=("Segoe UI", 11),
+            wraplength=260,
+            justify="left"
+        ).grid(
+            row=16,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            pady=(0, 6)
+        )
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Minimum L/S Hitters:"
+        ).grid(row=17, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.minimum_ls_hitters_var,
+            values=[
+                "Doesn't Matter",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+            ],
+            width=130
+        ).grid(row=17, column=1, sticky="w", pady=2)
+
+        ctk.CTkLabel(
+            cfg_frame,
+            text="Minimum Left-Handed Pitchers:"
+        ).grid(row=18, column=0, sticky="w")
+
+        ctk.CTkOptionMenu(
+            cfg_frame,
+            variable=self.minimum_left_pitchers_var,
+            values=[
+                "Doesn't Matter",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+            ],
+            width=130
+        ).grid(row=18, column=1, sticky="w", pady=2)
+
+        # ------ FOOTER ------
+        footer_frame = ctk.CTkFrame(self)
+        footer_frame.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            padx=20,
+            pady=(5, 20)
+        )
+        footer_frame.grid_columnconfigure(0, weight=1)
+        footer_frame.grid_columnconfigure(1, weight=0)
+
+        self.match_label = ctk.CTkLabel(
+            footer_frame,
+            text="Matching Players: unknown",
+            font=("Segoe UI", 13)
+        )
+        self.match_label.grid(row=0, column=0, sticky="w")
+
+        self.build_button = ctk.CTkButton(
+            footer_frame,
+            text="Build Roster",
+            width=180,
+            height=40,
+            font=("Segoe UI", 16, "bold"),
+            command=self._on_build_roster
+        )
+        self.build_button.grid(row=0, column=1, sticky="e")
+
+        self.bind("<Return>", self._on_enter_key)
+        self.bind("<Escape>", self._on_escape_key)
+
+        self._update_match_count()
+
+    # ------------------------------------------------------------------
+    #  EVENT HANDLERS
+    # ------------------------------------------------------------------
+
+    def _on_return_to_main_menu(self):
+        if hasattr(self.controller, "show_frame"):
+            self.controller.show_frame("DashboardFrame")
+
+    def _on_enter_key(self, event):
+        self._on_build_roster()
+
+    def _on_escape_key(self, event):
+        pass
+
+    def _select_all_levels(self):
+        for var in self.level_vars.values():
+            var.set(True)
+        self._on_filter_changed()
+
+    def _clear_all_levels(self):
+        for var in self.level_vars.values():
+            var.set(False)
+        self._on_filter_changed()
+
+    def _select_all_types(self):
+        for var in self.type_vars.values():
+            var.set(True)
+        self._on_filter_changed()
+
+    def _clear_all_types(self):
+        for var in self.type_vars.values():
+            var.set(False)
+        self._on_filter_changed()
+
+    def _reset_years(self):
+        self.start_year_var.set("1873")
+        self.end_year_var.set("2026")
+        self._on_filter_changed()
+
+    def _on_filter_changed(self):
+        self._update_match_count()
+
+    # ------------------------------------------------------------------
+    #  CONFIG BUILDERS
+    # ------------------------------------------------------------------
+
+    def get_filter_config(self) -> Dict[str, Any]:
+        owned_only = self.owned_var.get() == "owned_only"
+
+        selected_levels = [
+            label
+            for label, var in self.level_vars.items()
+            if var.get()
+        ]
+
+        selected_types = [
+            label
+            for label, var in self.type_vars.items()
+            if var.get()
+        ]
+
+        try:
+            start_year = int(self.start_year_var.get())
+        except ValueError:
+            start_year = 1873
+
+        try:
+            end_year = int(self.end_year_var.get())
+        except ValueError:
+            end_year = 2026
+
+        return {
+            "owned_only": owned_only,
+            "card_levels": selected_levels,
+            "card_types": selected_types,
+            "start_year": start_year,
+            "end_year": end_year,
+        }
+
+    def get_roster_config(self) -> Dict[str, Any]:
+        def to_int(value: str, default: int) -> int:
+            try:
+                return int(value)
+            except ValueError:
+                return default
+
+        two_way_value_text = (
+            self.two_way_value_var.get()
+            .replace("%", "")
+            .strip()
+        )
+
+        minimum_ls_text = self.minimum_ls_hitters_var.get().strip()
+        minimum_left_pitchers_text = (
+            self.minimum_left_pitchers_var.get().strip()
+        )
+
+        if minimum_ls_text == "Doesn't Matter":
+            minimum_ls_hitters = 0
+        else:
+            minimum_ls_hitters = to_int(minimum_ls_text, 0)
+
+        if minimum_left_pitchers_text == "Doesn't Matter":
+            minimum_left_pitchers = 0
+        else:
+            minimum_left_pitchers = to_int(
+                minimum_left_pitchers_text,
+                0
+            )
+
+        return {
+            "num_pitchers": to_int(
+                self.num_pitchers_var.get(),
+                12
+            ),
+            "min_starting_pitchers": to_int(
+                self.min_sp_var.get(),
+                5
+            ),
+            "min_pitcher_control": to_int(
+                self.min_control_var.get(),
+                55
+            ),
+            "dh": self.dh_var.get() == "yes",
+            "variant_limit": to_int(
+                self.variant_limit_var.get(),
+                26
+            ),
+            "max_listed_catchers": to_int(
+                self.max_listed_catchers_var.get(),
+                2
+            ),
+            "max_listed_infielders": to_int(
+                self.max_listed_infielders_var.get(),
+                7
+            ),
+            "max_listed_outfielders": to_int(
+                self.max_listed_outfielders_var.get(),
+                5
+            ),
+            "max_listed_dh": to_int(
+                self.max_listed_dh_var.get(),
+                1
+            ),
+            "two_way_value_percent": to_int(
+                two_way_value_text,
+                0
+            ),
+            "minimum_ls_hitters": minimum_ls_hitters,
+            "minimum_left_pitchers": minimum_left_pitchers,
+        }
+
+    def _show_build_error(self, message: str):
+        win = ctk.CTkToplevel(self)
+        win.title("Roster Build Failed")
+        win.transient(self.controller)
+        win.grab_set()
+        win.geometry("420x220")
+        win.update_idletasks()
+
+        ctk.CTkLabel(
+            win,
+            text=(
+                "No roster could be created with the current settings.\n\n"
+                f"{message}"
+            ),
+            font=("Segoe UI", 14),
+            wraplength=360,
+            justify="left",
+            padx=20,
+            pady=20
+        ).pack(fill="both", expand=True)
+
+        ctk.CTkButton(
+            win,
+            text="OK",
+            width=90,
+            command=win.destroy
+        ).pack(pady=(0, 18))
+
+        win.focus_force()
+        win.lift()
+
+    # ------------------------------------------------------------------
+    #  MATCH COUNT / BUILD ROSTER
+    # ------------------------------------------------------------------
+
+    def _update_match_count(self):
+        cfg = self.get_filter_config()
+
+        if hasattr(self.controller, "count_matching_players"):
+            try:
+                count = self.controller.count_matching_players(cfg)
+                self.match_label.configure(
+                    text=f"Matching Players: {count}"
+                )
+                return
+            except Exception:
+                pass
+
+        self.match_label.configure(
+            text="Matching Players: (controller not wired)"
+        )
+
+    def _on_build_roster(self):
+        filter_cfg = self.get_filter_config()
+        roster_cfg = self.get_roster_config()
+
+        if not hasattr(self.controller, "build_regular_roster"):
+            self._show_build_error(
+                "The regular roster builder is not connected "
+                "to the controller."
+            )
+            return
+
+        try:
+            roster_df, alternates_df = (
+                self.controller.build_regular_roster(
+                    filter_cfg,
+                    roster_cfg
+                )
+            )
+        except Exception as e:
+            self._show_build_error(str(e))
+            return
+
+        if roster_df is None or roster_df.empty:
+            self._show_build_error(
+                "The builder returned no roster. Try loosening filters, "
+                "lowering minimum pitcher control, changing card types, "
+                "or increasing the available card pool."
+            )
+            return
+
+        if hasattr(self.controller, "get_frame"):
+            results_frame: Optional["RegularRosterResultsFrame"] = (
+                self.controller.get_frame(
+                    "RegularRosterResultsFrame"
+                )
+            )
+        else:
+            results_frame = None
+
+        if results_frame is None:
+            self._show_build_error(
+                "The regular roster results screen could not be found."
+            )
+            return
+
+        results_frame.display_roster(
+            roster_df,
+            alternates_df
+        )
+
+        if hasattr(self.controller, "show_frame"):
+            self.controller.show_frame(
+                "RegularRosterResultsFrame"
+            )
+        else:
+            self._show_build_error(
+                "The app could not navigate to the regular "
+                "roster results screen."
+            )
+
+
+# ---------------------------------------------------------------------------
+#  REGULAR ROSTER RESULTS FRAME
+# ---------------------------------------------------------------------------
+
+class RegularRosterResultsFrame(ctk.CTkFrame):
+    def __init__(self, parent, controller):
+        super().__init__(parent)
+
+        self.controller = controller
+        self._current_roster_df = None
+        self._current_alternates_df = None
+
+        # Layout: header | summary | tabs | footer
+        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        # ---------- HEADER ----------
+        header = ctk.CTkFrame(self)
+        header.grid(
+            row=0,
+            column=0,
+            sticky="ew",
+            padx=20,
+            pady=(20, 5)
+        )
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(1, weight=0)
+
+        title = ctk.CTkLabel(
+            header,
+            text="Regular Roster Results",
+            font=("Segoe UI", 28, "bold")
+        )
+        title.grid(row=0, column=0, sticky="w")
+
+        btn_main = ctk.CTkButton(
+            header,
+            text="Return to Main Menu",
+            command=self._on_return_to_main_menu
+        )
+        btn_main.grid(row=0, column=1, sticky="e")
+
+        # ---------- SUMMARY ----------
+        summary_frame = ctk.CTkFrame(self)
+        summary_frame.grid(
+            row=1,
+            column=0,
+            sticky="ew",
+            padx=20,
+            pady=(0, 5)
+        )
+        summary_frame.grid_columnconfigure(0, weight=1)
+
+        self.summary_label = ctk.CTkLabel(
+            summary_frame,
+            text="Roster size: 0 | Alternates: 0",
+            font=("Segoe UI", 13)
+        )
+        self.summary_label.grid(row=0, column=0, sticky="w")
+
+        # ---------- TAB VIEW ----------
+        tab_container = ctk.CTkFrame(self)
+        tab_container.grid(
+            row=2,
+            column=0,
+            sticky="nsew",
+            padx=20,
+            pady=(5, 10)
+        )
+        tab_container.grid_rowconfigure(0, weight=1)
+        tab_container.grid_columnconfigure(0, weight=1)
+
+        self.tabview = ctk.CTkTabview(tab_container)
+        self.tabview.grid(
+            row=0,
+            column=0,
+            sticky="nsew"
+        )
+
+        self.tab_roster = self.tabview.add("26-Man Roster")
+        self.tab_alts = self.tabview.add("Alternates")
+
+        for tab in (self.tab_roster, self.tab_alts):
+            tab.grid_rowconfigure(0, weight=1)
+            tab.grid_columnconfigure(0, weight=1)
+
+        self.roster_scroll = ctk.CTkScrollableFrame(
+            self.tab_roster
+        )
+        self.roster_scroll.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=0,
+            pady=0
+        )
+
+        self.alternates_scroll = ctk.CTkScrollableFrame(
+            self.tab_alts
+        )
+        self.alternates_scroll.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=0,
+            pady=0
+        )
+
+        # ---------- FOOTER ----------
+        footer = ctk.CTkFrame(self)
+        footer.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            padx=20,
+            pady=(5, 20)
+        )
+        footer.grid_columnconfigure(0, weight=1)
+        footer.grid_columnconfigure(1, weight=0)
+        footer.grid_columnconfigure(2, weight=0)
+
+        self.team_score_label = ctk.CTkLabel(
+            footer,
+            text=(
+                "Team Score: (not wired yet) | "
+                "Positional Balance: (not wired yet)"
+            ),
+            font=("Segoe UI", 11)
+        )
+        self.team_score_label.grid(
+            row=0,
+            column=0,
+            sticky="w"
+        )
+
+        self.export_button = ctk.CTkButton(
+            footer,
+            text="Export Roster",
+            width=140,
+            command=self._on_export,
+            state="disabled"
+        )
+        self.export_button.grid(
+            row=0,
+            column=1,
+            sticky="e",
+            padx=(10, 5)
+        )
+
+        self.builder_button = ctk.CTkButton(
+            footer,
+            text="Return to Roster Builder",
+            width=180,
+            command=self._on_return_to_roster_builder
+        )
+        self.builder_button.grid(
+            row=0,
+            column=2,
+            sticky="e"
+        )
+
+    # ------------------------------------------------------------------
+    #  PUBLIC API
+    # ------------------------------------------------------------------
+
+    def display_roster(self, roster_df, alternates_df):
+        """
+        Public entry point used by the builder.
+        """
+        self._current_roster_df = roster_df
+        self._current_alternates_df = alternates_df
+
+        # Clear existing rows
+        for widget in self.roster_scroll.winfo_children():
+            widget.destroy()
+
+        for widget in self.alternates_scroll.winfo_children():
+            widget.destroy()
+
+        # Define displayed columns
+        columns = [
+            "Position",
+            "Last Name",
+            "First Name",
+            "Card Value",
+            "Variant",
+            "Bats",
+            "Throws",
+            "Eligible Positions",
+            "Starting Lineup",
+        ]
+
+        # Build headers
+        self._build_table_header(
+            self.roster_scroll,
+            columns
+        )
+
+        self._build_table_header(
+            self.alternates_scroll,
+            [
+                column
+                for column in columns
+                if column != "Starting Lineup"
+            ]
+        )
+
+        # Populate tables
+        self._populate_table(
+            self.roster_scroll,
+            roster_df,
+            show_starting=True
+        )
+
+        self._populate_table(
+            self.alternates_scroll,
+            alternates_df,
+            show_starting=False
+        )
+
+        roster_count = (
+            len(roster_df)
+            if roster_df is not None
+            else 0
+        )
+
+        alt_count = (
+            len(alternates_df)
+            if alternates_df is not None
+            else 0
+        )
+
+        self.summary_label.configure(
+            text=(
+                f"Roster size: {roster_count} | "
+                f"Alternates: {alt_count}"
+            )
+        )
+
+        self.export_button.configure(
+            state="normal"
+            if roster_count > 0
+            else "disabled"
+        )
+
+    # ------------------------------------------------------------------
+    #  INTERNAL HELPERS
+    # ------------------------------------------------------------------
+
+    def _build_table_header(
+        self,
+        parent,
+        columns: List[str]
+    ):
+        """
+        Build the header row and configure table column widths.
+        """
+        col_weights = {
+            "Position": 2,
+            "Last Name": 2,
+            "First Name": 2,
+            "Card Value": 1,
+            "Variant": 1,
+            "Bats": 1,
+            "Throws": 1,
+            "Eligible Positions": 3,
+            "Starting Lineup": 1,
+        }
+
+        center_cols = {
+            "Card Value",
+            "Variant",
+            "Bats",
+            "Throws",
+            "Starting Lineup",
+        }
+
+        for col_index, col_name in enumerate(columns):
+            parent.grid_columnconfigure(
+                col_index,
+                weight=col_weights.get(col_name, 1),
+                uniform="data"
+            )
+
+            anchor = (
+                "center"
+                if col_name in center_cols
+                else "w"
+            )
+
+            lbl = ctk.CTkLabel(
+                parent,
+                text=col_name,
+                font=("Segoe UI", 14, "bold"),
+                anchor=anchor
+            )
+            lbl.grid(
+                row=0,
+                column=col_index,
+                sticky="nsew",
+                padx=6,
+                pady=3
+            )
+
+    @staticmethod
+    def _get_variant_checkmark(row) -> str:
+        """
+        Return a checkmark when the selected card is a variant.
+
+        Level values that are blank, None, NaN, or the text
+        'None' are treated as normal cards.
+        """
+        level = row.get("Level", "None")
+
+        if level is None:
+            return ""
+
+        level_text = str(level).strip()
+
+        if level_text.casefold() in {
+            "",
+            "none",
+            "nan",
+        }:
+            return ""
+
+        return "✓"
+
+    def _populate_table(
+        self,
+        parent,
+        df,
+        show_starting: bool
+    ):
+        """
+        Populate the roster or alternate table.
+        """
+        if df is None or df.empty:
+            return
+
+        col_map = {
+            "Position": "PositionLabel",
+            "Last Name": "LastName",
+            "First Name": "FirstName",
+            "Card Value": "CardValue",
+            "Bats": "BatsDisplay",
+            "Throws": "ThrowsDisplay",
+            "Eligible Positions": "EligiblePositions",
+            "Starting Lineup": "StartingLineup",
+        }
+
+        display_columns = [
+            "Position",
+            "Last Name",
+            "First Name",
+            "Card Value",
+            "Variant",
+            "Bats",
+            "Throws",
+            "Eligible Positions",
+        ]
+
+        if show_starting:
+            display_columns.append("Starting Lineup")
+
+        center_cols = {
+            "Card Value",
+            "Variant",
+            "Bats",
+            "Throws",
+            "Starting Lineup",
+        }
+
+        for row_index, (_, row) in enumerate(
+            df.iterrows(),
+            start=1
+        ):
+            try:
+                card_val = int(
+                    row.get("CardValue", 0)
+                )
+            except (TypeError, ValueError):
+                card_val = 0
+
+            row_style = get_card_value_style(card_val)
+
+            for col_index, col_name in enumerate(
+                display_columns
+            ):
+                if col_name == "Variant":
+                    text = self._get_variant_checkmark(row)
+                else:
+                    df_col = col_map[col_name]
+                    value = row.get(df_col, "")
+
+                    if value is None:
+                        value = ""
+
+                    text = str(value)
+
+                anchor = (
+                    "center"
+                    if col_name in center_cols
+                    else "w"
+                )
+
+                lbl = ctk.CTkLabel(
+                    parent,
+                    text=text,
+                    font=row_style.get(
+                        "font",
+                        ("Segoe UI", 14)
+                    ),
+                    text_color=row_style.get(
+                        "text_color"
+                    ),
+                    anchor=anchor,
+                )
+                lbl.grid(
+                    row=row_index,
+                    column=col_index,
+                    sticky="nsew",
+                    padx=4,
+                    pady=1
+                )
+
+    # ------------------------------------------------------------------
+    #  FOOTER BUTTON HANDLERS
+    # ------------------------------------------------------------------
+
+    def _on_return_to_main_menu(self):
+        if hasattr(self.controller, "show_frame"):
+            self.controller.show_frame(
+                "DashboardFrame"
+            )
+
+    def _on_export(self):
+        if hasattr(
+            self.controller,
+            "export_regular_roster"
+        ):
+            try:
+                self.controller.export_regular_roster(
+                    self._current_roster_df,
+                    self._current_alternates_df
+                )
+            except Exception as e:
+                print("Error exporting roster:", e)
+        else:
+            print("Export not wired yet.")
+
+    def _on_return_to_roster_builder(self):
+        if hasattr(self.controller, "show_frame"):
+            self.controller.show_frame(
+                "RegularRosterBuilderFrame"
+            )

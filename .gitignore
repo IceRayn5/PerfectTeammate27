@@ -1,0 +1,141 @@
+# ================================================================
+# Python virtual environments
+# ================================================================
+
+.venv/
+venv/
+env/
+ENV/
+
+
+# ================================================================
+# Python cache and compiled files
+# ================================================================
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+
+# ================================================================
+# Test and development-tool caches
+# ================================================================
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+
+# ================================================================
+# IDE and editor settings
+# ================================================================
+
+.vscode/
+.idea/
+*.code-workspace
+
+
+# ================================================================
+# Operating-system files
+# ================================================================
+
+.DS_Store
+Thumbs.db
+desktop.ini
+
+
+# ================================================================
+# Logs and temporary files
+# ================================================================
+
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+
+# ================================================================
+# PyInstaller output
+# ================================================================
+
+build/
+dist/
+*.spec
+
+
+# ================================================================
+# Local project inventory
+# ================================================================
+
+project_structure.txt
+
+
+# ================================================================
+# Local databases and SQLite support files
+# ================================================================
+
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-shm
+*.db-wal
+
+
+# ================================================================
+# Generated and imported application data
+#
+# Perfect Teammate.xlsm is intentionally NOT ignored because the
+# scoring pipeline requires its Lookup Tables sheet.
+# ================================================================
+
+data/debug_filtered_pool.csv
+data/debug_prepared_pool.csv
+data/import_raw.csv
+data/pt_card_list.csv
+data/ScoredOutput.xlsx
+data/view_card_list.xlsx
+
+data/*.pkl
+data/*.pickle
+data/*.parquet
+
+
+# ================================================================
+# Generated exports
+# ================================================================
+
+exports/
+output/
+outputs/
+
+*.xlsx
+*.xls
+
+
+# ================================================================
+# Environment variables, secrets, and credentials
+# ================================================================
+
+.env
+.env.*
+*.env
+secrets.json
+credentials.json
+
+
+# ================================================================
+# User-specific configuration
+# ================================================================
+
+config.local.*
+settings.local.*
+
+# Local app runtime data and user-specific settings
+app/data/debug_prepared_pool.csv
+app/data/import_raw.csv
+app/data/settings.json
