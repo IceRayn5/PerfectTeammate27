@@ -1,56 +1,81 @@
-# Perfect Teammate 27
+Perfect Teammate 27
 
-Perfect Teammate 27 is a desktop roster-building application for **Out of the Park Baseball 27 Perfect Team**.
+Perfect Teammate 27 is a roster-building and optimization tool for OOTP Baseball 27 Perfect Team.
 
-It imports an OOTP Perfect Team card list, scores players using configurable modifiers, and builds several types of 26-player rosters.
+Features
+Import OOTP Perfect Team card data from CSV
+Use owned-card information from your exported collection
+Apply customizable rating modifiers
+Save and load modifier profiles
+Manage variant cards
+Build Regular rosters
+Build Cap rosters using an optimization engine
+Build Slot rosters using an optimization engine
+Handle two-way players
+Export completed rosters
+Automatically save profiles, modifiers, variants, and cached imports
+How to Export Your Cards from OOTP
 
-## Features
+To use Perfect Teammate 27, export your player collection from the game:
 
-- Imports OOTP 27 Perfect Team card data
-- Uses owned-card information from the imported card list
-- Customizable player-rating modifiers
-- Saved modifier profiles
-- Variant-card support
-- Regular roster builder
-- Salary-cap roster builder
-- Slot roster builder
-- Two-way player handling
-- Roster export tools
-- Cached imports for faster startup
+Open OOTP Baseball 27 Perfect Team
+Go to the Card Shop
+Look in the upper-right corner
+Click Export Cards to CSV
+Save the exported file
+Import that CSV into Perfect Teammate 27
 
-## Roster Builders
+This gives the application your current card collection, ratings, card values, ownership information, and other data needed by the roster builders.
 
-### Regular Roster
+How Modifiers Work
 
-Builds the strongest available roster while following the selected roster structure, position limits, pitcher requirements, and user preferences.
+Modifiers control how strongly each individual rating influences a card’s calculated score.
 
-### Cap Roster
+Each rating is multiplied by its selected modifier
+Higher modifiers increase the importance of that rating
+Lower modifiers reduce its influence
+A modifier of 0 removes that rating from the scoring calculation
 
-Builds a roster under a selected card-value cap while maintaining required roster and position coverage.
+Example:
 
-### Slot Roster
+If a player’s Power rating is 80 and the Power modifier is 1.75, Power contributes:
 
-Builds an OOTP slot-style roster using the selected card-value slots and roster requirements.
+80 × 1.75 = 140
 
-## Requirements
+Modifiers allow you to emphasize offense, defense, pitching traits, or whatever style best fits your strategy or tournament format.
 
-- Windows
-- Python 3.11 or newer
-- OOTP Baseball 27
-- An exported OOTP Perfect Team card list
+You can save multiple modifier profiles and switch between them without re-entering every value.
 
-The application uses the following major Python packages:
+Installation
+Download Perfect-Teammate-27-Windows.zip from the GitHub Releases page
+Extract the entire ZIP file to a folder
+Do not run the application from inside the ZIP
+Open the extracted Perfect Teammate 27 folder
+Double-click Perfect Teammate 27.exe
 
-- pandas
-- openpyxl
-- customtkinter
-- Pillow
-- PuLP
+The _internal folder must remain beside the executable. Do not move the executable by itself.
 
-## Running From Source
+You may create a desktop shortcut by right-clicking Perfect Teammate 27.exe and selecting:
 
-Open PowerShell in the project folder:
+Show more options → Send to → Desktop (create shortcut)
+Requirements
+Windows
+OOTP Baseball 27 Perfect Team
+A CSV exported from the Card Shop using Export Cards to CSV
+First Public Release
 
-```powershell
-cd C:\Projects\PerfectTeammate27
+Version 1.0.0 is the first public release of Perfect Teammate 27.
 
+While the application has been tested with Regular, Cap, and Slot roster builds, users may still encounter unusual card-data combinations or roster configurations. Bug reports and feedback are welcome.
+
+Feedback
+
+Please report issues, suggestions, or feedback through the GitHub repository, the OOTP forums thread, or directly to Toby at:
+
+toby-44@msn.com
+
+Your feedback helps improve Perfect Teammate 27.
+
+Disclaimer
+
+Perfect Teammate 27 is an independent fan-made project. It is not affiliated with or endorsed by Out of the Park Developments.
