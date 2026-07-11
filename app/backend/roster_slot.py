@@ -2,9 +2,9 @@
 Slot roster construction using integer linear programming (PuLP).
 
 Key ideas:
-• Maximize total roster score while filling exact card-tier slots.
+• Maximize total roster score while respecting tier-or-lower slot limits.
 • Keep this builder completely separate from Regular and Cap rosters.
-• Enforce exact Perfect / Diamond / Gold / Silver / Bronze / Iron counts.
+• A slot at a given tier may be filled by that tier or any lower tier.
 • Enforce roster structure, lineup coverage, backups, handedness,
   listed-position maximums, and variant limits.
 • Allow cards with valid pitching scores to fill pitcher roles even when
@@ -113,12 +113,12 @@ SLOT_TIERS: Tuple[str, ...] = (
 @dataclass
 class SlotRosterConfig:
     """
-    Configuration for exact-tier Slot Roster optimization.
+    Configuration for tier-or-lower Slot Roster optimization.
     """
 
     roster_size: int = 26
 
-    # Exact slot quantities.
+    # Slot quantities. Each tier accepts that tier or any lower tier.
     perfect_slots: int = 0
     diamond_slots: int = 0
     gold_slots: int = 0
@@ -461,6 +461,16 @@ def _validate_slot_availability(
     df: pd.DataFrame,
     config: SlotRosterConfig,
 ) -> None:
+    """
+    Confirm that the eligible pool can satisfy tier-or-lower slots.
+
+    Lower-tier slots cannot be filled by higher-tier cards, so availability
+    is checked cumulatively from Iron upward.
+
+    Example:
+        5 Iron slots require at least 5 Iron cards.
+        4 Bronze plus 5 Iron slots require at least 9 Bronze-or-lower cards.
+    """
     slot_limits = config.slot_limits()
 
     available_counts = (
@@ -469,22 +479,39 @@ def _validate_slot_availability(
         .to_dict()
     )
 
+    tier_order_low_to_high = [
+        "Iron",
+        "Bronze",
+        "Silver",
+        "Gold",
+        "Diamond",
+        "Perfect",
+    ]
+
+    cumulative_required = 0
+    cumulative_available = 0
     shortages = []
 
-    for tier, required in slot_limits.items():
-        available = int(
+    for tier in tier_order_low_to_high:
+        cumulative_required += int(
+            slot_limits.get(tier, 0)
+        )
+
+        cumulative_available += int(
             available_counts.get(tier, 0)
         )
 
-        if available < required:
+        if cumulative_available < cumulative_required:
             shortages.append(
-                f"{tier}: requires {required}, "
-                f"but only {available} eligible cards are available"
+                f"{tier}-or-lower slots require "
+                f"{cumulative_required} eligible cards, but only "
+                f"{cumulative_available} are available"
             )
 
     if shortages:
         raise ValueError(
-            "Not enough eligible cards to fill the requested slots:\n"
+            "Not enough eligible cards to fill the requested "
+            "tier-or-lower slots:\n"
             + "\n".join(shortages)
         )
 
@@ -1170,15 +1197,39 @@ def build_slot_roster(
         == config.roster_size
     )
 
-    # Exact card-tier counts.
-    for tier, required in config.slot_limits().items():
+    # Tier-or-lower slot limits.
+    #
+    # Each tier is a maximum, not an exact quota. Cumulative upper bounds
+    # enforce the OOTP rule that a slot may be filled by its own tier or any
+    # lower tier.
+    #
+    # Example:
+    #   8 Perfect slots and 18 Diamond slots means:
+    #       Perfect cards <= 8
+    #       Perfect + Diamond cards <= 26
+    cumulative_tiers = []
+
+    for tier in SLOT_TIERS:
+        cumulative_tiers.append(tier)
+
+        cumulative_limit = sum(
+            config.slot_limits().get(
+                cumulative_tier,
+                0,
+            )
+            for cumulative_tier in cumulative_tiers
+        )
+
         problem += (
             pulp.lpSum(
                 x[i]
-                * int(slot_tier[i] == tier)
+                * int(
+                    slot_tier[i]
+                    in cumulative_tiers
+                )
                 for i in idx
             )
-            == required
+            <= cumulative_limit
         )
 
     # Exact pitcher count.
@@ -1375,7 +1426,7 @@ def build_slot_roster(
         raise RuntimeError(
             "Slot roster optimization failed. "
             f"Status: {status_text}. "
-            "The requested tier slots and roster rules may be "
+            "The requested tier-or-lower slots and roster rules may be "
             "incompatible with the eligible player pool."
         )
 
@@ -1732,17 +1783,32 @@ def validate_slot_roster(
     }
 
     slots_ok = True
+    cumulative_tiers = []
 
-    for tier, required in config.slot_limits().items():
-        selected = slot_counts.get(
-            tier,
-            0,
+    for tier in SLOT_TIERS:
+        cumulative_tiers.append(tier)
+
+        selected_at_or_above = sum(
+            slot_counts.get(
+                selected_tier,
+                0,
+            )
+            for selected_tier in cumulative_tiers
         )
 
-        if selected != required:
+        allowed_at_or_above = sum(
+            config.slot_limits().get(
+                allowed_tier,
+                0,
+            )
+            for allowed_tier in cumulative_tiers
+        )
+
+        if selected_at_or_above > allowed_at_or_above:
             errors.append(
-                f"{tier} slot count {selected} does not equal "
-                f"the required count of {required}."
+                f"{tier}-or-higher card count "
+                f"{selected_at_or_above} exceeds the allowed "
+                f"{allowed_at_or_above}."
             )
             slots_ok = False
 

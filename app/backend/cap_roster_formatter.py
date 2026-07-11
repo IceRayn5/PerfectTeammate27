@@ -6,6 +6,9 @@ using the same helper functions and the same Position/Pitcher Role mapping.
 
 This version is non-destructive while formatting and correctly uses the
 optimizer-assigned cap roster role for two-way players.
+
+Variant information is preserved so the cap roster results screen can
+display the variant checkmark.
 """
 
 import pandas as pd
@@ -193,11 +196,16 @@ def format_cap_roster_for_ui(
     - A listed-DH card selected as an RP displays as RP.
     - A two-way card selected as a hitter displays normally as a hitter.
 
+    Variant behavior:
+    - Existing variant columns are preserved without changing their values.
+    - The results screen can use Level, Variant, or another supported flag.
+
     Output columns:
         PositionLabel
         LastName
         FirstName
         CardValue
+        variant columns when present
         BatsDisplay
         ThrowsDisplay
         EligiblePositions
@@ -275,18 +283,45 @@ def format_cap_roster_for_ui(
     # ------------------------------------------------------------
     # FINAL UI COLUMNS
     # ------------------------------------------------------------
-    ui_cols = [
+    base_ui_cols = [
         "PositionLabel",
         "LastName",
         "FirstName",
         "CardValue",
+    ]
+
+    variant_candidates = [
+        "Level",
+        "Variant",
+        "VariantLevel",
+        "Variant Level",
+        "IsVariant",
+        "Is Variant",
+    ]
+
+    preserved_variant_cols = [
+        column
+        for column in variant_candidates
+        if column in out.columns
+    ]
+
+    remaining_ui_cols = [
         "BatsDisplay",
         "ThrowsDisplay",
         "EligiblePositions",
         "StartingLineup",
     ]
 
-    for column in ui_cols:
+    ui_cols = (
+        base_ui_cols
+        + preserved_variant_cols
+        + remaining_ui_cols
+    )
+
+    for column in (
+        base_ui_cols
+        + remaining_ui_cols
+    ):
         if column not in out.columns:
             out[column] = ""
 

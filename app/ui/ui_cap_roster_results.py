@@ -75,7 +75,6 @@ def _position_sort_key(label: Any) -> int:
     if upper_text in POSITION_SORT_ORDER:
         return POSITION_SORT_ORDER[upper_text]
 
-    # Preserve regular-roster prefixed position ordering.
     if (
         upper_text.startswith("(")
         and ")" in upper_text
@@ -84,9 +83,12 @@ def _position_sort_key(label: Any) -> int:
         prefix = upper_text[1]
 
         if prefix.isalpha():
-            return 100 + ord(prefix) - ord("A")
+            return (
+                100
+                + ord(prefix)
+                - ord("A")
+            )
 
-    # Try the text after a prefix.
     if ")" in upper_text:
         trailing_text = (
             upper_text
@@ -120,6 +122,46 @@ def _safe_int(
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def _is_truthy_variant_value(value: Any) -> bool:
+    """
+    Return True when a value clearly indicates that a card is a variant.
+
+    Supports:
+        Variant level names such as Red, Green, Blue, or Purple
+        Boolean values
+        Numeric flags
+        Text flags such as Yes, True, Variant, or a checkmark
+    """
+    if value is None:
+        return False
+
+    if isinstance(value, bool):
+        return value
+
+    if isinstance(value, (int, float)):
+        try:
+            return float(value) > 0
+        except Exception:
+            return False
+
+    text = str(value).strip()
+
+    if text.casefold() in {
+        "",
+        "none",
+        "nan",
+        "null",
+        "no",
+        "false",
+        "0",
+        "normal",
+        "standard",
+    }:
+        return False
+
+    return True
 
 
 class CapRosterResultsFrame(ctk.CTkFrame):
@@ -445,7 +487,9 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         ):
             total_salary = (
                 int(total_salary_raw)
-                if float(total_salary_raw).is_integer()
+                if float(
+                    total_salary_raw
+                ).is_integer()
                 else round(
                     float(total_salary_raw),
                     2,
@@ -470,7 +514,10 @@ class CapRosterResultsFrame(ctk.CTkFrame):
             cap = cap_raw
 
         if (
-            isinstance(cap_raw, (int, float))
+            isinstance(
+                cap_raw,
+                (int, float),
+            )
             and isinstance(
                 total_salary_raw,
                 (int, float),
@@ -515,7 +562,10 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         self.export_button.configure(
             state=(
                 "normal"
-                if df is not None and not df.empty
+                if (
+                    df is not None
+                    and not df.empty
+                )
                 else "disabled"
             )
         )
@@ -595,28 +645,29 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         """
         Return a checkmark when the selected card is a variant.
 
-        Blank, None, NaN, null, and the text "None" are treated
-        as normal cards.
+        Cap roster data may carry variant status under different column
+        names depending on where it was formatted. Check every supported
+        field instead of relying only on Level.
         """
-        level = row.get(
+        variant_columns = [
             "Level",
-            "None",
-        )
+            "Variant",
+            "VariantLevel",
+            "Variant Level",
+            "IsVariant",
+            "Is Variant",
+        ]
 
-        if level is None:
-            return ""
+        for column in variant_columns:
+            if column not in row.index:
+                continue
 
-        level_text = str(level).strip()
+            if _is_truthy_variant_value(
+                row.get(column)
+            ):
+                return "✓"
 
-        if level_text.casefold() in {
-            "",
-            "none",
-            "nan",
-            "null",
-        }:
-            return ""
-
-        return "✓"
+        return ""
 
     # ------------------------------------------------------------------
     # TABLE ROWS
@@ -689,8 +740,10 @@ class CapRosterResultsFrame(ctk.CTkFrame):
                 display_columns
             ):
                 if col_name == "Variant":
-                    value = self._get_variant_checkmark(
-                        row
+                    value = (
+                        self._get_variant_checkmark(
+                            row
+                        )
                     )
                 else:
                     df_col = col_map[col_name]
@@ -742,7 +795,11 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         )
 
     def _on_export(self):
-        from tkinter import filedialog, messagebox
+        from tkinter import (
+            filedialog,
+            messagebox,
+        )
+
         from app.backend.roster_export import (
             export_roster_to_excel,
         )
@@ -753,38 +810,49 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         ):
             messagebox.showerror(
                 "Export Error",
-                "No Cap roster is available to export.",
+                "No Cap roster is available "
+                "to export.",
             )
             return
 
-        output_path = filedialog.asksaveasfilename(
-            title="Export Cap Roster",
-            defaultextension=".xlsx",
-            filetypes=[
-                (
-                    "Excel Workbook",
-                    "*.xlsx",
+        output_path = (
+            filedialog.asksaveasfilename(
+                title="Export Cap Roster",
+                defaultextension=".xlsx",
+                filetypes=[
+                    (
+                        "Excel Workbook",
+                        "*.xlsx",
+                    ),
+                ],
+                initialfile=(
+                    "Perfect_Teammate_"
+                    "Cap_Roster.xlsx"
                 ),
-            ],
-            initialfile="Perfect_Teammate_Cap_Roster.xlsx",
+            )
         )
 
         if not output_path:
             return
 
         try:
-            saved_path = export_roster_to_excel(
-                roster_df=self._current_roster_df,
-                alternates_df=None,
-                summary=self._summary,
-                roster_type="Cap",
-                output_path=output_path,
+            saved_path = (
+                export_roster_to_excel(
+                    roster_df=(
+                        self._current_roster_df
+                    ),
+                    alternates_df=None,
+                    summary=self._summary,
+                    roster_type="Cap",
+                    output_path=output_path,
+                )
             )
 
             messagebox.showinfo(
                 "Roster Export Complete",
                 (
-                    "Cap roster exported successfully:\n"
+                    "Cap roster exported "
+                    "successfully:\n"
                     f"{saved_path}"
                 ),
             )
@@ -793,7 +861,8 @@ class CapRosterResultsFrame(ctk.CTkFrame):
             messagebox.showerror(
                 "Export Error",
                 (
-                    "Could not export Cap roster:\n"
+                    "Could not export "
+                    "Cap roster:\n"
                     f"{exc}"
                 ),
             )
