@@ -64,13 +64,21 @@ def main() -> None:
         # ---------------------------------------------------------
         # TABLE: variant_entries
         # ---------------------------------------------------------
+        # This schema must match app/backend/variant_entries.py.
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS variant_entries (
-                "Card ID" TEXT PRIMARY KEY,
-                "Level"   TEXT
+                card_id   TEXT PRIMARY KEY,
+                name      TEXT,
+                variant   TEXT,
+                level     TEXT,
+                timestamp TEXT
             );
             """
         )
 
         conn.commit()
+
+
+if __name__ == "__main__":
+    main()
