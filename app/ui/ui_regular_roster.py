@@ -59,7 +59,10 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         self.controller = controller
 
         # ------ GRID LAYOUT ------
-        self.grid_rowconfigure(2, weight=1)
+        # The settings area should absorb available height and scroll.
+        # The footer stays fixed so the Build Roster button is always visible.
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
         self.grid_columnconfigure(0, weight=1)
 
         # ------ HEADER ------
@@ -108,7 +111,10 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         )
 
         # ------ FILTER + CONFIG AREA ------
-        body_frame = ctk.CTkFrame(self)
+        body_frame = ctk.CTkScrollableFrame(
+            self,
+            orientation="vertical"
+        )
         body_frame.grid(
             row=1,
             column=0,

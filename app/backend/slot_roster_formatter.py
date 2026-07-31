@@ -3,9 +3,12 @@ slot_roster_formatter.py
 
 Formats the Slot Roster DataFrame to match the existing roster displays.
 
-This version preserves all backend columns during formatting, correctly uses
-the optimizer-assigned role for two-way players, and includes the SlotTier
-column required by the Slot Roster results screen.
+The Position column always shows the card's original listed position so the
+card is easy to find in OOTP. The optimizer-assigned roster role is shown
+separately in the Starting Lineup column.
+
+This version preserves all backend columns during formatting and includes the
+SlotTier column required by the Slot Roster results screen.
 """
 
 import pandas as pd
@@ -56,6 +59,9 @@ def _is_selected_as_pitcher(
     1. TeamRole of SP or RP
     2. SelectedAsPitcher flag
     3. Legacy IsPitcher fallback
+
+    This is used only to derive the Starting Lineup display. It does not
+    replace the card's listed position in the Position column.
     """
     team_role = _normalize_text(
         row.get(
@@ -121,36 +127,6 @@ def _is_selected_as_pitcher(
         return False
 
 
-def _make_slot_position_label(
-    row: pd.Series,
-) -> str:
-    """
-    Build the display position label.
-
-    Optimizer-assigned pitcher roles take priority over the card's
-    listed position so two-way players display correctly.
-    """
-    team_role = _normalize_text(
-        row.get(
-            "TeamRole",
-            "",
-        )
-    ).upper()
-
-    if _is_selected_as_pitcher(row):
-        if team_role in {
-            "SP",
-            "RP",
-        }:
-            return team_role
-
-        return "P"
-
-    return make_position_label(
-        row
-    )
-
-
 def _derive_starting_lineup(
     row: pd.Series,
 ) -> str:
@@ -202,6 +178,14 @@ def format_slot_roster_for_ui(
     Convert the raw Slot Roster optimizer output into the exact
     columns expected by SlotRosterResultsFrame.
 
+    Position behavior:
+    - PositionLabel always comes from the card's original listed position.
+    - Pitcher cards display as (A) Starting Pitcher, (B) Relief Pitcher,
+      or (C) Closer according to the regular roster helper.
+    - The optimizer-assigned rotation role is shown separately in
+      StartingLineup.
+    - Two-way cards keep their original listed position in PositionLabel.
+
     Output columns:
         PositionLabel
         LastName
@@ -227,8 +211,10 @@ def format_slot_roster_for_ui(
     # ------------------------------------------------------------
     # POSITION LABEL
     # ------------------------------------------------------------
+    # Match the regular roster exactly: show the card's listed position,
+    # not the optimizer-assigned roster role.
     out["PositionLabel"] = out.apply(
-        _make_slot_position_label,
+        make_position_label,
         axis=1,
     )
 

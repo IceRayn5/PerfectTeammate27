@@ -2,10 +2,12 @@
 cap_roster_formatter.py
 
 Formats the cap roster DataFrame to match the regular roster display,
-using the same helper functions and the same Position/Pitcher Role mapping.
+using the same helper functions and the same listed Position/Pitcher Role
+mapping used by the regular roster.
 
-This version is non-destructive while formatting and correctly uses the
-optimizer-assigned cap roster role for two-way players.
+The Position column always shows the card's original listed position so the
+card is easy to find in OOTP. The optimizer-assigned roster role is shown
+separately in the Starting Lineup column.
 
 Variant information is preserved so the cap roster results screen can
 display the variant checkmark.
@@ -58,9 +60,8 @@ def _is_selected_as_pitcher(row: pd.Series) -> bool:
     2. SelectedAsPitcher flag
     3. Legacy IsPitcher fallback
 
-    TeamRole is authoritative because the optimizer now treats pitcher status
-    as an assigned roster role rather than relying only on the card's original
-    IsPitcher classification.
+    This is used only to derive the Starting Lineup display. It does not
+    replace the card's listed position in the Position column.
     """
     team_role = _normalize_text(
         row.get("TeamRole", "")
@@ -118,33 +119,6 @@ def _is_selected_as_pitcher(row: pd.Series) -> bool:
         return False
 
 
-def _make_cap_position_label(
-    row: pd.Series,
-) -> str:
-    """
-    Build the display position label.
-
-    The regular formatter helper is retained for normal cards. For cap-roster
-    two-way cards assigned to a pitcher role, the optimizer's TeamRole takes
-    priority so a listed-DH pitcher is displayed as SP or RP rather than DH.
-    """
-    team_role = _normalize_text(
-        row.get("TeamRole", "")
-    ).upper()
-
-    if _is_selected_as_pitcher(row):
-        if team_role in {
-            "SP",
-            "RP",
-        }:
-            return team_role
-
-        # Defensive fallback for older or incomplete cap output.
-        return "P"
-
-    return make_position_label(row)
-
-
 def _derive_starting_lineup(
     row: pd.Series,
 ) -> str:
@@ -188,13 +162,13 @@ def format_cap_roster_for_ui(
     Take the raw DataFrame from roster_cap.build_cap_roster and normalize it
     so the UI display matches the regular roster display.
 
-    Two-way behavior:
-    - TeamRole and SelectedAsPitcher determine whether a selected card is
-      displayed as a pitcher.
-    - Primary/listed position does not override the optimizer-assigned role.
-    - A listed-DH card selected as an SP displays as SP.
-    - A listed-DH card selected as an RP displays as RP.
-    - A two-way card selected as a hitter displays normally as a hitter.
+    Position behavior:
+    - PositionLabel always comes from the card's original listed position.
+    - Pitcher cards display as (A) Starting Pitcher, (B) Relief Pitcher,
+      or (C) Closer according to the regular roster helper.
+    - The optimizer-assigned rotation role is shown separately in
+      StartingLineup.
+    - Two-way cards keep their original listed position in PositionLabel.
 
     Variant behavior:
     - Existing variant columns are preserved without changing their values.
@@ -222,8 +196,10 @@ def format_cap_roster_for_ui(
     # ------------------------------------------------------------
     # POSITION LABEL
     # ------------------------------------------------------------
+    # Match the regular roster exactly: show the card's listed position,
+    # not the optimizer-assigned roster role.
     out["PositionLabel"] = out.apply(
-        _make_cap_position_label,
+        make_position_label,
         axis=1,
     )
 
@@ -258,9 +234,8 @@ def format_cap_roster_for_ui(
             .apply(_normalize_text)
         )
 
-    # Cap optimizer assignments are authoritative.
-    # Re-derive every row rather than only doing so when the entire column
-    # happens to be blank.
+    # Cap optimizer assignments remain authoritative for this separate
+    # display column.
     out["StartingLineup"] = out.apply(
         _derive_starting_lineup,
         axis=1,
