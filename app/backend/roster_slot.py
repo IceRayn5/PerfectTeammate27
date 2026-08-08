@@ -34,6 +34,19 @@ import pulp
 
 
 # ---------------------------------------------------------------------------
+# STRICTNESS / MODES
+# ---------------------------------------------------------------------------
+
+STRICTNESS_K: Dict[str, float] = {
+    "very_strict": 2.0,
+    "strict": 1.2,
+    "balanced": 0.5,
+    "loose": 0.25,
+    "very_loose": 0.1,
+}
+
+
+# ---------------------------------------------------------------------------
 # POSITION CONSTANTS
 # ---------------------------------------------------------------------------
 
@@ -105,6 +118,15 @@ SLOT_TIERS: Tuple[str, ...] = (
     "Iron",
 )
 
+TIER_STRENGTH: Dict[str, int] = {
+    "Iron": 0,
+    "Bronze": 1,
+    "Silver": 2,
+    "Gold": 3,
+    "Diamond": 4,
+    "Perfect": 5,
+}
+
 
 # ---------------------------------------------------------------------------
 # CONFIGURATION
@@ -133,6 +155,16 @@ class SlotRosterConfig:
 
     # Minimum pitcher control.
     min_control: float = 0
+
+    # Soft premium-tier allocation targets. UI passes fractions from 0 to 1.
+    pct_hitters: float = 0.50
+    pct_sp: float = 0.25
+    pct_rp: float = 0.25
+    pct_bench: float = 0.00
+
+    # Strictness:
+    # very_strict, strict, balanced, loose, very_loose.
+    strictness: str = "balanced"
 
     # Variant limit based on Level != "None".
     variant_limit: int = 26
@@ -223,6 +255,18 @@ class SlotRosterConfig:
 # ---------------------------------------------------------------------------
 # BASIC NORMALIZATION
 # ---------------------------------------------------------------------------
+
+def _normalize_strictness(value: str) -> str:
+    """
+    Convert UI labels such as "Very Loose" to "very_loose".
+    """
+    return (
+        str(value or "balanced")
+        .strip()
+        .lower()
+        .replace(" ", "_")
+    )
+
 
 def _to_numeric_series(
     series: pd.Series,
@@ -417,6 +461,162 @@ def _add_slot_tiers(
     )
 
     return out
+
+
+def _compute_tier_upgrade_values(
+    config: SlotRosterConfig,
+) -> Dict[str, int]:
+    """
+    Return the discretionary upgrade value for every tier.
+
+    The lowest configured slot tier is treated as the baseline (0).
+    Any tier below that baseline is also worth 0 because higher-tier slots
+    may legally be filled by lower-tier cards.
+
+    Example:
+        14 Perfect / 6 Diamond / 6 Gold
+        => Perfect 2, Diamond 1, Gold-or-lower 0
+    """
+    slot_limits = config.slot_limits()
+
+    configured_tiers = [
+        tier
+        for tier in SLOT_TIERS
+        if int(slot_limits.get(tier, 0)) > 0
+    ]
+
+    if not configured_tiers:
+        return {
+            tier: 0
+            for tier in SLOT_TIERS
+        }
+
+    lowest_configured_tier = configured_tiers[-1]
+    baseline_strength = TIER_STRENGTH[
+        lowest_configured_tier
+    ]
+
+    return {
+        tier: max(
+            TIER_STRENGTH[tier] - baseline_strength,
+            0,
+        )
+        for tier in SLOT_TIERS
+    }
+
+
+def _compute_role_upgrade_targets(
+    config: SlotRosterConfig,
+) -> tuple[Dict[str, float], int, Dict[str, int], float]:
+    """
+    Compute soft premium-tier targets for lineup, SP, RP, and bench.
+
+    The selected slot structure defines the total discretionary tier value.
+    Percentages divide only that premium value above the lowest configured
+    slot tier. They are normalized to 100%.
+
+    Returns:
+        role_targets,
+        bench_count,
+        tier_upgrade_values,
+        total_upgrade_budget
+    """
+    lineup_count = len(
+        config.lineup_positions()
+    )
+
+    bench_count = (
+        config.roster_size
+        - config.num_pitchers
+        - lineup_count
+    )
+
+    if bench_count < 0:
+        raise ValueError(
+            "Roster structure impossible: negative bench count."
+        )
+
+    if config.num_starters > config.num_pitchers:
+        raise ValueError(
+            "Roster structure impossible: starting pitchers "
+            "exceed total pitchers."
+        )
+
+    tier_upgrade_values = (
+        _compute_tier_upgrade_values(config)
+    )
+
+    slot_limits = config.slot_limits()
+
+    total_upgrade_budget = float(
+        sum(
+            int(slot_limits.get(tier, 0))
+            * int(tier_upgrade_values.get(tier, 0))
+            for tier in SLOT_TIERS
+        )
+    )
+
+    pct_hitters = max(
+        float(config.pct_hitters),
+        0.0,
+    )
+    pct_sp = max(
+        float(config.pct_sp),
+        0.0,
+    )
+    pct_rp = max(
+        float(config.pct_rp),
+        0.0,
+    )
+    pct_bench = max(
+        float(config.pct_bench),
+        0.0,
+    )
+
+    total_pct = (
+        pct_hitters
+        + pct_sp
+        + pct_rp
+        + pct_bench
+    )
+
+    if total_pct <= 0:
+        pct_hitters = 0.25
+        pct_sp = 0.25
+        pct_rp = 0.25
+        pct_bench = 0.25
+        total_pct = 1.0
+
+    pct_hitters /= total_pct
+    pct_sp /= total_pct
+    pct_rp /= total_pct
+    pct_bench /= total_pct
+
+    role_targets = {
+        "hitters": (
+            pct_hitters
+            * total_upgrade_budget
+        ),
+        "SP": (
+            pct_sp
+            * total_upgrade_budget
+        ),
+        "RP": (
+            pct_rp
+            * total_upgrade_budget
+        ),
+        "bench": (
+            pct_bench
+            * total_upgrade_budget
+        ),
+    }
+
+    return (
+        role_targets,
+        bench_count,
+        tier_upgrade_values,
+        total_upgrade_budget,
+    )
 
 
 def _validate_slot_configuration(
@@ -906,17 +1106,14 @@ def build_slot_roster(
 
     lineup_count = len(lineup_positions)
 
-    bench_count = (
-        config.roster_size
-        - config.num_pitchers
-        - lineup_count
+    (
+        role_targets,
+        bench_count,
+        tier_upgrade_values,
+        total_upgrade_budget,
+    ) = _compute_role_upgrade_targets(
+        config
     )
-
-    if bench_count < 0:
-        raise ValueError(
-            "Roster structure is impossible because the requested "
-            "pitcher count leaves too few players for the lineup."
-        )
 
     # -------------------------------------------------------------------
     # PRECOMPUTED VALUES
@@ -1032,6 +1229,16 @@ def build_slot_roster(
         df["SlotTier"]
         .to_dict()
     )
+
+    tier_upgrade_value = {
+        i: int(
+            tier_upgrade_values.get(
+                slot_tier[i],
+                0,
+            )
+        )
+        for i in idx
+    }
 
     pos_elig: Dict[tuple, int] = {}
 
@@ -1179,9 +1386,134 @@ def build_slot_roster(
         )
     )
 
+    # Premium-tier usage by selected role. The lowest configured slot tier
+    # is worth 0; each tier above it is worth one additional upgrade step.
+    upgrade_lineup = pulp.lpSum(
+        tier_upgrade_value[i]
+        * z[(i, position)]
+        for i in idx
+        for position in lineup_positions
+    )
+
+    upgrade_sp = pulp.lpSum(
+        tier_upgrade_value[i]
+        * sp[i]
+        for i in idx
+    )
+
+    upgrade_rp = pulp.lpSum(
+        tier_upgrade_value[i]
+        * rp[i]
+        for i in idx
+    )
+
+    upgrade_bench = pulp.lpSum(
+        tier_upgrade_value[i]
+        * bench[i]
+        for i in idx
+    )
+
+    # Soft allocation penalties mirror the Cap builder's philosophy:
+    # encourage the lineup not to fall below its target, while discouraging
+    # SP / RP / Bench from consuming more than their target share.
+    u_hit = pulp.LpVariable(
+        "u_hit_upgrade",
+        lowBound=0,
+    )
+    o_sp = pulp.LpVariable(
+        "o_sp_upgrade",
+        lowBound=0,
+    )
+    o_rp = pulp.LpVariable(
+        "o_rp_upgrade",
+        lowBound=0,
+    )
+    o_bench = pulp.LpVariable(
+        "o_bench_upgrade",
+        lowBound=0,
+    )
+
+    problem += (
+        u_hit
+        >= role_targets["hitters"]
+        - upgrade_lineup
+    )
+
+    problem += (
+        o_sp
+        >= upgrade_sp
+        - role_targets["SP"]
+    )
+
+    problem += (
+        o_rp
+        >= upgrade_rp
+        - role_targets["RP"]
+    )
+
+    problem += (
+        o_bench
+        >= upgrade_bench
+        - role_targets["bench"]
+    )
+
+    strictness_key = _normalize_strictness(
+        config.strictness
+    )
+
+    strictness_value = STRICTNESS_K.get(
+        strictness_key,
+        STRICTNESS_K["balanced"],
+    )
+
+    # Scale each upgrade-point penalty into the same general magnitude as
+    # roster score. This keeps the percentages influential without turning
+    # them into hard constraints.
+    avg_role_score = float(
+        pd.concat(
+            [
+                df["Score_TwoWay_SP"],
+                df["Score_TwoWay_P"],
+                df["HitterCredit"],
+            ],
+            axis=1,
+        )
+        .replace([float("inf"), float("-inf")], 0)
+        .fillna(0)
+        .to_numpy()
+        .mean()
+    )
+
+    premium_steps_per_player = (
+        total_upgrade_budget
+        / max(float(config.roster_size), 1.0)
+    )
+
+    score_per_upgrade = (
+        avg_role_score
+        / max(premium_steps_per_player, 1.0)
+    )
+
+    penalty_coeff = (
+        strictness_value
+        * score_per_upgrade
+        * 0.35
+    )
+
+    tier_shape_penalty = (
+        penalty_coeff
+        * (
+            u_hit
+            + o_sp
+            + o_rp
+            + o_bench
+        )
+    )
+
     problem += (
         role_score_term
         + value_tiebreaker
+        - tier_shape_penalty
     ), "TotalObjective"
 
     # -------------------------------------------------------------------
@@ -1552,6 +1884,9 @@ def build_slot_roster(
     summary = summarize_slot_roster(
         roster_df,
         config,
+        role_targets=role_targets,
+        tier_upgrade_values=tier_upgrade_values,
+        total_upgrade_budget=total_upgrade_budget,
     )
 
     return roster_df, summary
@@ -1564,6 +1899,9 @@ def build_slot_roster(
 def summarize_slot_roster(
     roster_df: pd.DataFrame,
     config: SlotRosterConfig,
+    role_targets: Optional[Dict[str, float]] = None,
+    tier_upgrade_values: Optional[Dict[str, int]] = None,
+    total_upgrade_budget: Optional[float] = None,
 ) -> Dict[str, Any]:
     df = _normalize_slot_pool_df(
         roster_df,
@@ -1705,6 +2043,100 @@ def summarize_slot_roster(
         for group in LISTED_GROUPS
     }
 
+    if tier_upgrade_values is None:
+        tier_upgrade_values = (
+            _compute_tier_upgrade_values(config)
+        )
+
+    if role_targets is None or total_upgrade_budget is None:
+        (
+            computed_targets,
+            _bench_count,
+            computed_tier_values,
+            computed_total_budget,
+        ) = _compute_role_upgrade_targets(
+            config
+        )
+
+        if role_targets is None:
+            role_targets = computed_targets
+
+        if tier_upgrade_values is None:
+            tier_upgrade_values = computed_tier_values
+
+        if total_upgrade_budget is None:
+            total_upgrade_budget = computed_total_budget
+
+    df["TierUpgradeValue"] = (
+        df["SlotTier"]
+        .map(tier_upgrade_values)
+        .fillna(0)
+        .astype(float)
+    )
+
+    role_upgrade_actual = {
+        "hitters": float(
+            df.loc[
+                df["TeamRole"] == "Starter",
+                "TierUpgradeValue",
+            ].sum()
+        ),
+        "SP": float(
+            df.loc[
+                df["TeamRole"] == "SP",
+                "TierUpgradeValue",
+            ].sum()
+        ),
+        "RP": float(
+            df.loc[
+                df["TeamRole"] == "RP",
+                "TierUpgradeValue",
+            ].sum()
+        ),
+        "bench": float(
+            df.loc[
+                df["TeamRole"] == "Bench",
+                "TierUpgradeValue",
+            ].sum()
+        ),
+    }
+
+    actual_upgrade_total = sum(
+        role_upgrade_actual.values()
+    )
+
+    if actual_upgrade_total > 0:
+        role_pct_actual = {
+            key: value / actual_upgrade_total
+            for key, value
+            in role_upgrade_actual.items()
+        }
+    else:
+        role_pct_actual = {
+            "hitters": 0.0,
+            "SP": 0.0,
+            "RP": 0.0,
+            "bench": 0.0,
+        }
+
+    target_total = sum(
+        role_targets.values()
+    )
+
+    if target_total > 0:
+        role_pct_target = {
+            key: value / target_total
+            for key, value
+            in role_targets.items()
+        }
+    else:
+        role_pct_target = {
+            "hitters": 0.25,
+            "SP": 0.25,
+            "RP": 0.25,
+            "bench": 0.25,
+        }
+
     return {
         "total_score": total_score,
         "total_value": total_value,
@@ -1736,6 +2168,15 @@ def summarize_slot_roster(
         "num_left_pitchers": (
             num_left_pitchers
         ),
+        "role_upgrade_actual": role_upgrade_actual,
+        "role_upgrade_target": role_targets,
+        "role_pct_actual": role_pct_actual,
+        "role_pct_target": role_pct_target,
+        "tier_upgrade_values": tier_upgrade_values,
+        "total_upgrade_budget": float(
+            total_upgrade_budget or 0.0
+        ),
+        "strictness": config.strictness,
     }
 
 

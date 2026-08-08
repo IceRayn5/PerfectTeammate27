@@ -1239,13 +1239,156 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         )
 
         # ============================================================
+        # TIER ALLOCATION PREFERENCES
+        # ============================================================
+        allocation_frame = ctk.CTkFrame(
+            slot_frame
+        )
+        allocation_frame.grid(
+            row=4,
+            column=0,
+            columnspan=4,
+            sticky="ew",
+            padx=12,
+            pady=(0, 12),
+        )
+        allocation_frame.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+        allocation_frame.grid_columnconfigure(
+            1,
+            weight=1,
+        )
+
+        ctk.CTkLabel(
+            allocation_frame,
+            text="Tier Allocation Preferences",
+            font=("Segoe UI", 16, "bold"),
+        ).grid(
+            row=0,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            padx=10,
+            pady=(8, 3),
+        )
+
+        ctk.CTkLabel(
+            allocation_frame,
+            text=(
+                "Controls how premium tier value is distributed across roster roles. "
+                "Lower-percentage groups receive lower available tiers whenever possible."
+            ),
+            font=("Segoe UI", 12),
+            justify="left",
+            wraplength=900,
+        ).grid(
+            row=1,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            padx=10,
+            pady=(0, 8),
+        )
+
+        ctk.CTkLabel(
+            allocation_frame,
+            text=(
+                "Role Percentages "
+                "(will be normalized to 100%)"
+            ),
+            font=("Segoe UI", 14, "bold"),
+        ).grid(
+            row=2,
+            column=0,
+            columnspan=2,
+            sticky="w",
+            padx=10,
+            pady=(5, 5),
+        )
+
+        self.lineup_var = StringVar(
+            value="50"
+        )
+        self.sp_var = StringVar(
+            value="25"
+        )
+        self.rp_var = StringVar(
+            value="25"
+        )
+        self.bench_var = StringVar(
+            value="0"
+        )
+
+        self._role_row(
+            allocation_frame,
+            "Lineup %",
+            self.lineup_var,
+            3,
+        )
+        self._role_row(
+            allocation_frame,
+            "SP %",
+            self.sp_var,
+            4,
+        )
+        self._role_row(
+            allocation_frame,
+            "RP %",
+            self.rp_var,
+            5,
+        )
+        self._role_row(
+            allocation_frame,
+            "Bench %",
+            self.bench_var,
+            6,
+        )
+
+        ctk.CTkLabel(
+            allocation_frame,
+            text="Strictness:",
+            font=("Segoe UI", 14, "bold"),
+        ).grid(
+            row=7,
+            column=0,
+            sticky="w",
+            padx=10,
+            pady=(10, 5),
+        )
+
+        self.strictness_var = StringVar(
+            value="Balanced"
+        )
+
+        ctk.CTkOptionMenu(
+            allocation_frame,
+            variable=self.strictness_var,
+            values=[
+                "Very Loose",
+                "Loose",
+                "Balanced",
+                "Strict",
+                "Very Strict",
+            ],
+            width=140,
+        ).grid(
+            row=7,
+            column=1,
+            sticky="w",
+            padx=10,
+            pady=(10, 5),
+        )
+
+        # ============================================================
         # SLOT TOTAL STATUS
         # ============================================================
         status_frame = ctk.CTkFrame(
             slot_frame
         )
         status_frame.grid(
-            row=4,
+            row=5,
             column=0,
             columnspan=4,
             sticky="ew",
@@ -1369,6 +1512,35 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             sticky="w",
             padx=10,
             pady=4,
+        )
+
+    def _role_row(
+        self,
+        parent,
+        label,
+        variable,
+        row_index,
+    ):
+        ctk.CTkLabel(
+            parent,
+            text=label,
+        ).grid(
+            row=row_index,
+            column=0,
+            sticky="w",
+            padx=10,
+        )
+
+        ctk.CTkEntry(
+            parent,
+            textvariable=variable,
+            width=80,
+        ).grid(
+            row=row_index,
+            column=1,
+            sticky="w",
+            padx=10,
+            pady=3,
         )
 
     def _set_all(
@@ -1659,6 +1831,25 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 self.dh_var.get()
                 == "yes"
             ),
+            "role_percentages": {
+                "lineup": self._safe_int(
+                    self.lineup_var.get(),
+                    0,
+                ),
+                "sp": self._safe_int(
+                    self.sp_var.get(),
+                    0,
+                ),
+                "rp": self._safe_int(
+                    self.rp_var.get(),
+                    0,
+                ),
+                "bench": self._safe_int(
+                    self.bench_var.get(),
+                    0,
+                ),
+            },
+            "strictness": self.strictness_var.get(),
             "variant_limit": self._safe_int(
                 self.variant_limit_var.get(),
                 26,
@@ -1740,6 +1931,25 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 num_starters=slot_config["min_sp"],
                 use_dh=slot_config["dh"],
                 min_control=slot_config["min_control"],
+                pct_hitters=(
+                    slot_config["role_percentages"]["lineup"]
+                    / 100
+                ),
+                pct_sp=(
+                    slot_config["role_percentages"]["sp"]
+                    / 100
+                ),
+                pct_rp=(
+                    slot_config["role_percentages"]["rp"]
+                    / 100
+                ),
+                pct_bench=(
+                    slot_config["role_percentages"]["bench"]
+                    / 100
+                ),
+                strictness=(
+                    slot_config["strictness"].lower()
+                ),
                 variant_limit=slot_config["variant_limit"],
                 max_listed_catchers=slot_config[
                     "max_listed_catchers"
