@@ -3,6 +3,17 @@
 import customtkinter as ctk
 from tkinter import StringVar
 
+from app.backend.slot_distribution import (
+    DEFAULT_WEIGHTS,
+    GROUPS,
+    TIERS,
+    DistributionError,
+    derive_group_capacities,
+    generate_distribution,
+    make_grid_legal,
+    validate_distribution,
+)
+
 
 class SlotRosterBuilderFrame(ctk.CTkFrame):
     """
@@ -1312,10 +1323,10 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             value="50"
         )
         self.sp_var = StringVar(
-            value="25"
+            value="30"
         )
         self.rp_var = StringVar(
-            value="25"
+            value="20"
         )
         self.bench_var = StringVar(
             value="0"
@@ -1382,13 +1393,180 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         )
 
         # ============================================================
+        # DISTRIBUTION CONTROLS
+        # ============================================================
+        distribution_frame = ctk.CTkFrame(
+            slot_frame
+        )
+        distribution_frame.grid(
+            row=5,
+            column=0,
+            columnspan=4,
+            sticky="ew",
+            padx=12,
+            pady=(0, 12),
+        )
+        distribution_frame.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+
+        ctk.CTkLabel(
+            distribution_frame,
+            text="Slot Tier Distribution",
+            font=("Segoe UI", 16, "bold"),
+        ).grid(
+            row=0,
+            column=0,
+            sticky="w",
+            padx=10,
+            pady=(8, 3),
+        )
+
+        ctk.CTkLabel(
+            distribution_frame,
+            text=(
+                "The grid assigns tier-or-lower slot entitlements to "
+                "Lineup, SP, RP, and Bench. Use the arrows to adjust cells "
+                "one slot at a time, or type directly if you prefer. Manual "
+                "entries are minimums when using Finish Distribution."
+            ),
+            font=("Segoe UI", 12),
+            justify="left",
+            wraplength=900,
+        ).grid(
+            row=1,
+            column=0,
+            sticky="w",
+            padx=10,
+            pady=(0, 8),
+        )
+
+        controls_frame = ctk.CTkFrame(
+            distribution_frame
+        )
+        controls_frame.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            padx=10,
+            pady=(0, 8),
+        )
+        controls_frame.grid_columnconfigure(
+            (0, 1, 2, 3),
+            weight=1,
+        )
+
+        self.apply_weights_button = ctk.CTkButton(
+            controls_frame,
+            text="Apply Weights",
+            command=self._apply_weights,
+        )
+        self.apply_weights_button.grid(
+            row=0,
+            column=0,
+            sticky="ew",
+            padx=(0, 4),
+        )
+
+        self.finish_distribution_button = ctk.CTkButton(
+            controls_frame,
+            text="Make Grid Legal",
+            command=self._make_grid_legal,
+        )
+        self.finish_distribution_button.grid(
+            row=0,
+            column=1,
+            sticky="ew",
+            padx=4,
+        )
+
+        self.reset_distribution_button = ctk.CTkButton(
+            controls_frame,
+            text="Reset to Recommended",
+            command=self._reset_distribution,
+        )
+        self.reset_distribution_button.grid(
+            row=0,
+            column=2,
+            sticky="ew",
+            padx=4,
+        )
+
+        self.clear_distribution_button = ctk.CTkButton(
+            controls_frame,
+            text="Clear Grid to Zero",
+            command=self._clear_distribution_to_zero,
+        )
+        self.clear_distribution_button.grid(
+            row=0,
+            column=3,
+            sticky="ew",
+            padx=(4, 0),
+        )
+
+        self.distribution_grid_frame = ctk.CTkFrame(
+            distribution_frame
+        )
+        self.distribution_grid_frame.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            padx=10,
+            pady=(0, 8),
+        )
+
+        self.distribution_vars = {}
+        self.distribution_entries = {}
+        self.distribution_row_total_labels = {}
+        self.distribution_column_total_labels = {}
+        self.distribution_active_tiers = ()
+        self._distribution_programmatic_update = False
+        self._distribution_edited_cells = set()
+
+        self.effective_allocation_label = ctk.CTkLabel(
+            distribution_frame,
+            text=(
+                "Effective Allocation: "
+                "Lineup — | SP — | RP — | Bench —"
+            ),
+            font=("Segoe UI", 12, "bold"),
+            justify="left",
+        )
+        self.effective_allocation_label.grid(
+            row=4,
+            column=0,
+            sticky="w",
+            padx=10,
+            pady=(0, 4),
+        )
+
+        self.distribution_status_label = ctk.CTkLabel(
+            distribution_frame,
+            text=(
+                "Enter valid Slot Tier Limits, then click Apply Weights "
+                "or Make Grid Legal."
+            ),
+            font=("Segoe UI", 12),
+            justify="left",
+            wraplength=900,
+        )
+        self.distribution_status_label.grid(
+            row=5,
+            column=0,
+            sticky="w",
+            padx=10,
+            pady=(0, 8),
+        )
+
+        # ============================================================
         # SLOT TOTAL STATUS
         # ============================================================
         status_frame = ctk.CTkFrame(
             slot_frame
         )
         status_frame.grid(
-            row=5,
+            row=6,
             column=0,
             columnspan=4,
             sticky="ew",
@@ -1416,8 +1594,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         self.slot_status_label = ctk.CTkLabel(
             status_frame,
             text=(
-                "Add 26 more slots to enable "
-                "the builder."
+                "Add 26 more slots to continue."
             ),
             font=("Segoe UI", 12),
             justify="left",
@@ -1463,7 +1640,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         # ============================================================
         # SLOT VALIDATION CALLBACKS
         # ============================================================
-        slot_variables = [
+        validation_variables = [
             self.roster_size_var,
             self.perfect_slots_var,
             self.diamond_slots_var,
@@ -1471,9 +1648,12 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             self.silver_slots_var,
             self.bronze_slots_var,
             self.iron_slots_var,
+            self.num_pitchers_var,
+            self.min_sp_var,
+            self.dh_var,
         ]
 
-        for variable in slot_variables:
+        for variable in validation_variables:
             variable.trace_add(
                 "write",
                 lambda *_args: self._validate(),
@@ -1580,9 +1760,978 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             return 0
 
     # ================================================================
+    # DISTRIBUTION HELPERS
+    # ================================================================
+    def _current_tier_limits(self):
+        return {
+            "Perfect": self._safe_int(
+                self.perfect_slots_var.get(), 0
+            ),
+            "Diamond": self._safe_int(
+                self.diamond_slots_var.get(), 0
+            ),
+            "Gold": self._safe_int(
+                self.gold_slots_var.get(), 0
+            ),
+            "Silver": self._safe_int(
+                self.silver_slots_var.get(), 0
+            ),
+            "Bronze": self._safe_int(
+                self.bronze_slots_var.get(), 0
+            ),
+            "Iron": self._safe_int(
+                self.iron_slots_var.get(), 0
+            ),
+        }
+
+    def _current_weights(self):
+        return {
+            "Lineup": self._safe_int(
+                self.lineup_var.get(), 0
+            ),
+            "SP": self._safe_int(
+                self.sp_var.get(), 0
+            ),
+            "RP": self._safe_int(
+                self.rp_var.get(), 0
+            ),
+            "Bench": self._safe_int(
+                self.bench_var.get(), 0
+            ),
+        }
+
+    def _current_capacities(self):
+        return derive_group_capacities(
+            roster_size=self._safe_int(
+                self.roster_size_var.get(), 26
+            ),
+            num_pitchers=self._safe_int(
+                self.num_pitchers_var.get(), 12
+            ),
+            min_sp=self._safe_int(
+                self.min_sp_var.get(), 5
+            ),
+            use_dh=(
+                self.dh_var.get() == "yes"
+            ),
+        )
+
+    def _tier_limits_are_ready(self):
+        try:
+            roster_size = int(
+                self.roster_size_var.get()
+            )
+        except (TypeError, ValueError):
+            return False
+
+        if not 15 <= roster_size <= 26:
+            return False
+
+        raw_vars = [
+            self.perfect_slots_var,
+            self.diamond_slots_var,
+            self.gold_slots_var,
+            self.silver_slots_var,
+            self.bronze_slots_var,
+            self.iron_slots_var,
+        ]
+
+        values = []
+
+        for variable in raw_vars:
+            try:
+                value = int(
+                    variable.get().strip()
+                )
+            except (TypeError, ValueError):
+                return False
+
+            if value < 0:
+                return False
+
+            values.append(value)
+
+        return sum(values) == roster_size
+
+    def _active_tiers_from_limits(self):
+        limits = self._current_tier_limits()
+
+        return tuple(
+            tier
+            for tier in TIERS
+            if limits.get(tier, 0) > 0
+        )
+
+    def _clear_distribution_grid(self):
+        for widget in (
+            self.distribution_grid_frame
+            .winfo_children()
+        ):
+            widget.destroy()
+
+        self.distribution_vars = {}
+        self.distribution_entries = {}
+        self.distribution_row_total_labels = {}
+        self.distribution_column_total_labels = {}
+        self.distribution_active_tiers = ()
+
+    def _build_distribution_grid(
+        self,
+        active_tiers,
+    ):
+        self._clear_distribution_grid()
+
+        self.distribution_active_tiers = tuple(
+            active_tiers
+        )
+
+        headers = (
+            ("Group",)
+            + tuple(active_tiers)
+            + ("Total",)
+        )
+
+        for column, header in enumerate(headers):
+            ctk.CTkLabel(
+                self.distribution_grid_frame,
+                text=header,
+                font=("Segoe UI", 12, "bold"),
+            ).grid(
+                row=0,
+                column=column,
+                padx=4,
+                pady=4,
+                sticky="nsew",
+            )
+
+            self.distribution_grid_frame.grid_columnconfigure(
+                column,
+                weight=1,
+            )
+
+        for row_index, group in enumerate(
+            GROUPS,
+            start=1,
+        ):
+            ctk.CTkLabel(
+                self.distribution_grid_frame,
+                text=group,
+                font=("Segoe UI", 12, "bold"),
+            ).grid(
+                row=row_index,
+                column=0,
+                padx=4,
+                pady=4,
+                sticky="w",
+            )
+
+            self.distribution_vars[group] = {}
+            self.distribution_entries[group] = {}
+
+            for column_index, tier in enumerate(
+                active_tiers,
+                start=1,
+            ):
+                variable = StringVar(
+                    value=""
+                )
+
+                cell_frame = ctk.CTkFrame(
+                    self.distribution_grid_frame,
+                    fg_color="transparent",
+                )
+                cell_frame.grid(
+                    row=row_index,
+                    column=column_index,
+                    padx=2,
+                    pady=4,
+                    sticky="ew",
+                )
+                cell_frame.grid_columnconfigure(
+                    1,
+                    weight=1,
+                )
+
+                ctk.CTkButton(
+                    cell_frame,
+                    text="▼",
+                    width=28,
+                    height=28,
+                    command=lambda g=group, t=tier: (
+                        self._adjust_distribution_cell(
+                            g,
+                            t,
+                            -1,
+                        )
+                    ),
+                ).grid(
+                    row=0,
+                    column=0,
+                    padx=(0, 2),
+                )
+
+                entry = ctk.CTkEntry(
+                    cell_frame,
+                    textvariable=variable,
+                    width=52,
+                    justify="center",
+                )
+                entry.grid(
+                    row=0,
+                    column=1,
+                    sticky="ew",
+                )
+
+                ctk.CTkButton(
+                    cell_frame,
+                    text="▲",
+                    width=28,
+                    height=28,
+                    command=lambda g=group, t=tier: (
+                        self._adjust_distribution_cell(
+                            g,
+                            t,
+                            1,
+                        )
+                    ),
+                ).grid(
+                    row=0,
+                    column=2,
+                    padx=(2, 0),
+                )
+
+                entry.bind(
+                    "<FocusIn>",
+                    self._select_distribution_entry,
+                )
+                entry.bind(
+                    "<Button-1>",
+                    self._select_distribution_entry_after_click,
+                )
+                entry.bind(
+                    "<FocusOut>",
+                    self._on_distribution_focus_out,
+                )
+                entry.bind(
+                    "<Return>",
+                    self._on_distribution_return,
+                )
+
+                self.distribution_vars[group][
+                    tier
+                ] = variable
+                self.distribution_entries[group][
+                    tier
+                ] = entry
+
+            total_label = ctk.CTkLabel(
+                self.distribution_grid_frame,
+                text="0",
+                font=("Segoe UI", 12, "bold"),
+            )
+            total_label.grid(
+                row=row_index,
+                column=len(active_tiers) + 1,
+                padx=4,
+                pady=4,
+            )
+
+            self.distribution_row_total_labels[
+                group
+            ] = total_label
+
+        total_row = len(GROUPS) + 1
+
+        ctk.CTkLabel(
+            self.distribution_grid_frame,
+            text="Total",
+            font=("Segoe UI", 12, "bold"),
+        ).grid(
+            row=total_row,
+            column=0,
+            padx=4,
+            pady=4,
+            sticky="w",
+        )
+
+        for column_index, tier in enumerate(
+            active_tiers,
+            start=1,
+        ):
+            label = ctk.CTkLabel(
+                self.distribution_grid_frame,
+                text="0",
+                font=("Segoe UI", 12, "bold"),
+            )
+            label.grid(
+                row=total_row,
+                column=column_index,
+                padx=4,
+                pady=4,
+            )
+
+            self.distribution_column_total_labels[
+                tier
+            ] = label
+
+        ctk.CTkLabel(
+            self.distribution_grid_frame,
+            text=str(
+                self._safe_int(
+                    self.roster_size_var.get(),
+                    26,
+                )
+            ),
+            font=("Segoe UI", 12, "bold"),
+        ).grid(
+            row=total_row,
+            column=len(active_tiers) + 1,
+            padx=4,
+            pady=4,
+        )
+
+    def _ensure_distribution_grid(self):
+        active_tiers = (
+            self._active_tiers_from_limits()
+        )
+
+        if (
+            tuple(active_tiers)
+            != tuple(
+                self.distribution_active_tiers
+            )
+        ):
+            self._build_distribution_grid(
+                active_tiers
+            )
+
+    def _read_distribution_grid(
+        self,
+        *,
+        blanks_as_zero=True,
+    ):
+        grid = {}
+
+        for group in GROUPS:
+            grid[group] = {}
+
+            for tier in self.distribution_active_tiers:
+                raw = (
+                    self.distribution_vars[group][tier]
+                    .get()
+                    .strip()
+                )
+
+                if raw == "" and blanks_as_zero:
+                    value = 0
+                elif raw == "":
+                    value = None
+                else:
+                    value = int(raw)
+
+                grid[group][tier] = value
+
+        return grid
+
+    def _write_distribution_grid(
+        self,
+        grid,
+    ):
+        self._distribution_programmatic_update = True
+
+        try:
+            for group in GROUPS:
+                for tier in (
+                    self.distribution_active_tiers
+                ):
+                    value = int(
+                        grid[group].get(
+                            tier,
+                            0,
+                        )
+                    )
+
+                    self.distribution_vars[
+                        group
+                    ][tier].set(
+                        str(value)
+                    )
+        finally:
+            self._distribution_programmatic_update = False
+
+        self._validate()
+
+    def _manual_minimums_from_grid(self):
+        minimums = {}
+
+        for group in GROUPS:
+            group_minimums = {}
+
+            for tier in self.distribution_active_tiers:
+                raw = (
+                    self.distribution_vars[group][tier]
+                    .get()
+                    .strip()
+                )
+
+                if raw == "":
+                    continue
+
+                try:
+                    value = int(raw)
+                except (TypeError, ValueError) as exc:
+                    raise DistributionError(
+                        f"{group} / {tier} must be "
+                        "a whole number."
+                    ) from exc
+
+                if value < 0:
+                    raise DistributionError(
+                        f"{group} / {tier} cannot "
+                        "be negative."
+                    )
+
+                group_minimums[tier] = value
+
+            minimums[group] = group_minimums
+
+        return minimums
+
+    def _adjust_distribution_cell(
+        self,
+        group,
+        tier,
+        delta,
+    ):
+        variable = self.distribution_vars[group][tier]
+        raw = variable.get().strip()
+
+        try:
+            current = int(raw) if raw else 0
+        except (TypeError, ValueError):
+            current = 0
+
+        new_value = max(current + int(delta), 0)
+
+        self._distribution_edited_cells.add(
+            (group, tier)
+        )
+
+        self._distribution_programmatic_update = True
+        try:
+            variable.set(str(new_value))
+        finally:
+            self._distribution_programmatic_update = False
+
+        self._validate()
+
+    def _clear_distribution_to_zero(self):
+        if not self.distribution_active_tiers:
+            return
+
+        self._distribution_edited_cells.clear()
+
+        self._distribution_programmatic_update = True
+        try:
+            for group in GROUPS:
+                for tier in self.distribution_active_tiers:
+                    self.distribution_vars[group][tier].set("0")
+        finally:
+            self._distribution_programmatic_update = False
+
+        self._validate()
+
+    def _mark_distribution_widget_edited(
+        self,
+        widget,
+    ):
+        if self._distribution_programmatic_update:
+            return
+
+        for group in GROUPS:
+            for tier in self.distribution_active_tiers:
+                if (
+                    self.distribution_entries[
+                        group
+                    ][tier]
+                    is widget
+                ):
+                    self._distribution_edited_cells.add(
+                        (group, tier)
+                    )
+                    return
+
+    def _select_distribution_entry(
+        self,
+        event,
+    ):
+        """
+        Select the entire value when the user tabs into a distribution cell.
+        Typing a number then replaces the existing value immediately.
+        """
+        widget = event.widget
+
+        try:
+            widget.select_range(
+                0,
+                "end",
+            )
+            widget.icursor("end")
+        except Exception:
+            pass
+
+    def _select_distribution_entry_after_click(
+        self,
+        event,
+    ):
+        """
+        After a mouse click gives the cell focus, select its full value.
+        """
+        widget = event.widget
+
+        def select_all():
+            try:
+                widget.select_range(
+                    0,
+                    "end",
+                )
+                widget.icursor("end")
+            except Exception:
+                pass
+
+        try:
+            widget.after(
+                1,
+                select_all,
+            )
+        except Exception:
+            pass
+
+    def _on_distribution_focus_out(
+        self,
+        _event=None,
+    ):
+        """
+        Validate only after the user leaves a cell.
+
+        Deliberately avoids live per-keystroke validation.
+        """
+        if self._distribution_programmatic_update:
+            return
+
+        self._mark_distribution_widget_edited(
+            _event.widget
+        )
+
+        self._validate()
+
+    def _on_distribution_return(
+        self,
+        event,
+    ):
+        """
+        Enter means the user is finished editing the current cell.
+        """
+        if self._distribution_programmatic_update:
+            return "break"
+
+        self._mark_distribution_widget_edited(
+            event.widget
+        )
+
+        self._validate()
+
+        try:
+            event.widget.select_range(
+                0,
+                "end",
+            )
+        except Exception:
+            pass
+
+        return "break"
+
+    def _apply_weights(self):
+        if not self._tier_limits_are_ready():
+            self.distribution_status_label.configure(
+                text=(
+                    "Slot Tier Limits must total the "
+                    "roster size before weights can be applied."
+                )
+            )
+            self._validate()
+            return
+
+        try:
+            active_tiers = (
+                self._active_tiers_from_limits()
+            )
+
+            if len(active_tiers) == 1:
+                raise DistributionError(
+                    "A single-tier tournament does not "
+                    "need Slot Roster allocation. Use the "
+                    "Regular Roster Builder instead."
+                )
+
+            self._ensure_distribution_grid()
+
+            result = generate_distribution(
+                tier_limits=(
+                    self._current_tier_limits()
+                ),
+                capacities=(
+                    self._current_capacities()
+                ),
+                weights=(
+                    self._current_weights()
+                ),
+            )
+
+            self._distribution_edited_cells.clear()
+
+            self._write_distribution_grid(
+                result.grid
+            )
+
+        except DistributionError as exc:
+            self.distribution_status_label.configure(
+                text=str(exc)
+            )
+            self._validate()
+
+    def _make_grid_legal(self):
+        if not self._tier_limits_are_ready():
+            self.distribution_status_label.configure(
+                text=(
+                    "Slot Tier Limits must total the "
+                    "roster size before the grid can be repaired."
+                )
+            )
+            self._validate()
+            return
+
+        try:
+            active_tiers = (
+                self._active_tiers_from_limits()
+            )
+
+            if len(active_tiers) == 1:
+                raise DistributionError(
+                    "A single-tier tournament does not "
+                    "need Slot Roster allocation. Use the "
+                    "Regular Roster Builder instead."
+                )
+
+            self._ensure_distribution_grid()
+
+            grid = self._read_distribution_grid(
+                blanks_as_zero=True
+            )
+
+            result = make_grid_legal(
+                grid=grid,
+                tier_limits=(
+                    self._current_tier_limits()
+                ),
+                capacities=(
+                    self._current_capacities()
+                ),
+                weights=(
+                    self._current_weights()
+                ),
+                edited_cells=set(
+                    self._distribution_edited_cells
+                ),
+            )
+
+            self._distribution_edited_cells.clear()
+
+            self._write_distribution_grid(
+                result.grid
+            )
+
+            self.distribution_status_label.configure(
+                text=(
+                    "Grid repaired successfully. "
+                    "Your edited cells were preserved and "
+                    "the remaining cells were rebalanced."
+                )
+            )
+
+        except (
+            DistributionError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            self.distribution_status_label.configure(
+                text=str(exc)
+            )
+            self._validate()
+
+    def _reset_distribution(self):
+        self.lineup_var.set(
+            str(DEFAULT_WEIGHTS["Lineup"])
+        )
+        self.sp_var.set(
+            str(DEFAULT_WEIGHTS["SP"])
+        )
+        self.rp_var.set(
+            str(DEFAULT_WEIGHTS["RP"])
+        )
+        self.bench_var.set(
+            str(DEFAULT_WEIGHTS["Bench"])
+        )
+
+        self._apply_weights()
+
+    def _set_distribution_colors(
+        self,
+        *,
+        row_totals,
+        column_totals,
+        capacities,
+        limits,
+    ):
+        good_color = "#2e8b57"
+        bad_color = "#b22222"
+
+        for group, label in (
+            self.distribution_row_total_labels.items()
+        ):
+            actual = row_totals.get(
+                group,
+                0,
+            )
+            expected = capacities.get(
+                group,
+                0,
+            )
+
+            label.configure(
+                text=f"{actual}/{expected}",
+                text_color=(
+                    good_color
+                    if actual == expected
+                    else bad_color
+                ),
+            )
+
+        for tier, label in (
+            self.distribution_column_total_labels.items()
+        ):
+            actual = column_totals.get(
+                tier,
+                0,
+            )
+            expected = limits.get(
+                tier,
+                0,
+            )
+
+            label.configure(
+                text=f"{actual}/{expected}",
+                text_color=(
+                    good_color
+                    if actual == expected
+                    else bad_color
+                ),
+            )
+
+    def _validate_distribution_grid(self):
+        self.build_button.configure(
+            state="disabled"
+        )
+
+        if not self._tier_limits_are_ready():
+            self.effective_allocation_label.configure(
+                text=(
+                    "Effective Allocation: "
+                    "Lineup — | SP — | RP — | Bench —"
+                )
+            )
+            return False
+
+        active_tiers = (
+            self._active_tiers_from_limits()
+        )
+
+        if len(active_tiers) == 1:
+            self.effective_allocation_label.configure(
+                text=(
+                    "Effective Allocation: "
+                    "not applicable for a single-tier tournament"
+                )
+            )
+            self.distribution_status_label.configure(
+                text=(
+                    "Single-tier tournaments should be built "
+                    "with the Regular Roster Builder."
+                )
+            )
+            return False
+
+        if (
+            tuple(active_tiers)
+            != tuple(
+                self.distribution_active_tiers
+            )
+        ):
+            self.effective_allocation_label.configure(
+                text=(
+                    "Effective Allocation: "
+                    "Lineup — | SP — | RP — | Bench —"
+                )
+            )
+            self.distribution_status_label.configure(
+                text=(
+                    "Tier limits changed. Click Apply Weights "
+                    "or Make Grid Legal to create a new grid."
+                )
+            )
+            return False
+
+        try:
+            capacities = (
+                self._current_capacities()
+            )
+        except DistributionError as exc:
+            self.distribution_status_label.configure(
+                text=str(exc)
+            )
+            return False
+
+        try:
+            grid = (
+                self._read_distribution_grid(
+                    blanks_as_zero=True
+                )
+            )
+        except (
+            TypeError,
+            ValueError,
+        ):
+            self.distribution_status_label.configure(
+                text=(
+                    "Every distribution entry must be "
+                    "a whole number."
+                )
+            )
+            return False
+
+        limits = self._current_tier_limits()
+
+        ok, errors = validate_distribution(
+            grid=grid,
+            tier_limits=limits,
+            capacities=capacities,
+        )
+
+        row_totals = {
+            group: sum(
+                grid[group].get(
+                    tier,
+                    0,
+                )
+                for tier in active_tiers
+            )
+            for group in GROUPS
+        }
+
+        column_totals = {
+            tier: sum(
+                grid[group].get(
+                    tier,
+                    0,
+                )
+                for group in GROUPS
+            )
+            for tier in active_tiers
+        }
+
+        self._set_distribution_colors(
+            row_totals=row_totals,
+            column_totals=column_totals,
+            capacities=capacities,
+            limits=limits,
+        )
+
+        if not ok:
+            self.effective_allocation_label.configure(
+                text=(
+                    "Effective Allocation: "
+                    "Lineup — | SP — | RP — | Bench —"
+                )
+            )
+
+            self.distribution_status_label.configure(
+                text=(
+                    "Invalid distribution: "
+                    + errors[0]
+                )
+            )
+            return False
+
+        baseline = active_tiers[-1]
+        better_tiers = tuple(
+            tier
+            for tier in active_tiers
+            if tier != baseline
+        )
+
+        better_total = sum(
+            grid[group][tier]
+            for group in GROUPS
+            for tier in better_tiers
+        )
+
+        effective = {}
+
+        for group in GROUPS:
+            group_better = sum(
+                grid[group][tier]
+                for tier in better_tiers
+            )
+
+            effective[group] = (
+                (
+                    group_better
+                    / better_total
+                    * 100.0
+                )
+                if better_total > 0
+                else 0.0
+            )
+
+        self.effective_allocation_label.configure(
+            text=(
+                "Effective Allocation: "
+                f"Lineup {effective['Lineup']:.1f}% | "
+                f"SP {effective['SP']:.1f}% | "
+                f"RP {effective['RP']:.1f}% | "
+                f"Bench {effective['Bench']:.1f}%"
+            )
+        )
+
+        self.distribution_status_label.configure(
+            text=(
+                "Distribution is valid. "
+                f"{baseline} is the baseline tier; "
+                "higher-tier cells represent tier-or-lower "
+                "entitlements."
+            )
+        )
+
+        return True
+
+    # ================================================================
     # SLOT INPUT VALIDATION
     # ================================================================
     def _validate(self):
+        self.build_button.configure(
+            state="disabled"
+        )
+
         try:
             roster_size = int(
                 self.roster_size_var.get()
@@ -1591,9 +2740,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             roster_size = 0
 
         if not 15 <= roster_size <= 26:
-            self.build_button.configure(
-                state="disabled"
-            )
             self.slot_total_label.configure(
                 text="Slot Total: Invalid roster size"
             )
@@ -1622,9 +2768,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             try:
                 value = int(raw_value)
             except (TypeError, ValueError):
-                self.build_button.configure(
-                    state="disabled"
-                )
                 self.slot_total_label.configure(
                     text="Slot Total: Invalid entry"
                 )
@@ -1637,9 +2780,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 return
 
             if value < 0:
-                self.build_button.configure(
-                    state="disabled"
-                )
                 self.slot_total_label.configure(
                     text="Slot Total: Invalid entry"
                 )
@@ -1651,9 +2791,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 return
 
             if value > roster_size:
-                self.build_button.configure(
-                    state="disabled"
-                )
                 self.slot_total_label.configure(
                     text="Slot Total: Invalid entry"
                 )
@@ -1679,14 +2816,11 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         difference = roster_size - slot_total
 
         if difference > 0:
-            self.build_button.configure(
-                state="disabled"
-            )
             self.slot_status_label.configure(
                 text=(
                     f"Add {difference} more "
                     f"{'slot' if difference == 1 else 'slots'} "
-                    "to enable the builder."
+                    "before creating the distribution."
                 )
             )
             return
@@ -1694,27 +2828,86 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         if difference < 0:
             overage = abs(difference)
 
-            self.build_button.configure(
-                state="disabled"
-            )
             self.slot_status_label.configure(
                 text=(
                     f"Remove {overage} "
                     f"{'slot' if overage == 1 else 'slots'} "
-                    "to enable the builder."
+                    "before creating the distribution."
                 )
             )
             return
 
-        self.build_button.configure(
-            state="normal"
-        )
-        self.slot_status_label.configure(
-            text=(
-                "Slot requirements match the roster size. "
-                "The roster can be built."
+        try:
+            capacities = (
+                self._current_capacities()
             )
+        except DistributionError as exc:
+            self.slot_status_label.configure(
+                text=str(exc)
+            )
+            return
+
+        active_tiers = (
+            self._active_tiers_from_limits()
         )
+
+        if len(active_tiers) == 1:
+            self.slot_status_label.configure(
+                text=(
+                    "This is a single-tier tournament. "
+                    "Use the Regular Roster Builder instead."
+                )
+            )
+            self.distribution_status_label.configure(
+                text=(
+                    "Single-tier Slot Roster allocation "
+                    "is not applicable."
+                )
+            )
+            return
+
+        if (
+            tuple(active_tiers)
+            != tuple(
+                self.distribution_active_tiers
+            )
+        ):
+            self.slot_status_label.configure(
+                text=(
+                    "Slot requirements are valid. "
+                    "Create or finish the distribution grid."
+                )
+            )
+            self.distribution_status_label.configure(
+                text=(
+                    "Click Apply Weights for a recommended "
+                    "distribution, or Make Grid Legal "
+                    "after entering manual minimums."
+                )
+            )
+            return
+
+        distribution_ok = (
+            self._validate_distribution_grid()
+        )
+
+        if distribution_ok:
+            self.build_button.configure(
+                state="normal"
+            )
+            self.slot_status_label.configure(
+                text=(
+                    "Slot requirements and distribution "
+                    "are valid. The roster can be built."
+                )
+            )
+        else:
+            self.slot_status_label.configure(
+                text=(
+                    "Slot requirements match the roster size, "
+                    "but the distribution grid is not yet valid."
+                )
+            )
 
     # ================================================================
     # FILTER CONFIGURATION
@@ -1850,6 +3043,13 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 ),
             },
             "strictness": self.strictness_var.get(),
+            "slot_distribution": (
+                self._read_distribution_grid(
+                    blanks_as_zero=True
+                )
+                if self.distribution_active_tiers
+                else {}
+            ),
             "variant_limit": self._safe_int(
                 self.variant_limit_var.get(),
                 26,
@@ -1931,21 +3131,8 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 num_starters=slot_config["min_sp"],
                 use_dh=slot_config["dh"],
                 min_control=slot_config["min_control"],
-                pct_hitters=(
-                    slot_config["role_percentages"]["lineup"]
-                    / 100
-                ),
-                pct_sp=(
-                    slot_config["role_percentages"]["sp"]
-                    / 100
-                ),
-                pct_rp=(
-                    slot_config["role_percentages"]["rp"]
-                    / 100
-                ),
-                pct_bench=(
-                    slot_config["role_percentages"]["bench"]
-                    / 100
+                slot_distribution=(
+                    slot_config["slot_distribution"]
                 ),
                 strictness=(
                     slot_config["strictness"].lower()

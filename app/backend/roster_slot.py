@@ -26,7 +26,7 @@ Dependencies:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
@@ -118,14 +118,6 @@ SLOT_TIERS: Tuple[str, ...] = (
     "Iron",
 )
 
-TIER_STRENGTH: Dict[str, int] = {
-    "Iron": 0,
-    "Bronze": 1,
-    "Silver": 2,
-    "Gold": 3,
-    "Diamond": 4,
-    "Perfect": 5,
-}
 
 
 # ---------------------------------------------------------------------------
@@ -156,11 +148,10 @@ class SlotRosterConfig:
     # Minimum pitcher control.
     min_control: float = 0
 
-    # Soft premium-tier allocation targets. UI passes fractions from 0 to 1.
-    pct_hitters: float = 0.50
-    pct_sp: float = 0.25
-    pct_rp: float = 0.25
-    pct_bench: float = 0.00
+    # Concrete tier-entitlement distribution produced by the Slot builder.
+    slot_distribution: Dict[str, Dict[str, int]] = field(
+        default_factory=dict
+    )
 
     # Strictness:
     # very_strict, strict, balanced, loose, very_loose.
@@ -463,68 +454,10 @@ def _add_slot_tiers(
     return out
 
 
-def _compute_tier_upgrade_values(
+def _distribution_capacities(
     config: SlotRosterConfig,
 ) -> Dict[str, int]:
-    """
-    Return the discretionary upgrade value for every tier.
-
-    The lowest configured slot tier is treated as the baseline (0).
-    Any tier below that baseline is also worth 0 because higher-tier slots
-    may legally be filled by lower-tier cards.
-
-    Example:
-        14 Perfect / 6 Diamond / 6 Gold
-        => Perfect 2, Diamond 1, Gold-or-lower 0
-    """
-    slot_limits = config.slot_limits()
-
-    configured_tiers = [
-        tier
-        for tier in SLOT_TIERS
-        if int(slot_limits.get(tier, 0)) > 0
-    ]
-
-    if not configured_tiers:
-        return {
-            tier: 0
-            for tier in SLOT_TIERS
-        }
-
-    lowest_configured_tier = configured_tiers[-1]
-    baseline_strength = TIER_STRENGTH[
-        lowest_configured_tier
-    ]
-
-    return {
-        tier: max(
-            TIER_STRENGTH[tier] - baseline_strength,
-            0,
-        )
-        for tier in SLOT_TIERS
-    }
-
-
-def _compute_role_upgrade_targets(
-    config: SlotRosterConfig,
-) -> tuple[Dict[str, float], int, Dict[str, int], float]:
-    """
-    Compute soft premium-tier targets for lineup, SP, RP, and bench.
-
-    The selected slot structure defines the total discretionary tier value.
-    Percentages divide only that premium value above the lowest configured
-    slot tier. They are normalized to 100%.
-
-    Returns:
-        role_targets,
-        bench_count,
-        tier_upgrade_values,
-        total_upgrade_budget
-    """
-    lineup_count = len(
-        config.lineup_positions()
-    )
-
+    lineup_count = len(config.lineup_positions())
     bench_count = (
         config.roster_size
         - config.num_pitchers
@@ -542,81 +475,89 @@ def _compute_role_upgrade_targets(
             "exceed total pitchers."
         )
 
-    tier_upgrade_values = (
-        _compute_tier_upgrade_values(config)
-    )
-
-    slot_limits = config.slot_limits()
-
-    total_upgrade_budget = float(
-        sum(
-            int(slot_limits.get(tier, 0))
-            * int(tier_upgrade_values.get(tier, 0))
-            for tier in SLOT_TIERS
-        )
-    )
-
-    pct_hitters = max(
-        float(config.pct_hitters),
-        0.0,
-    )
-    pct_sp = max(
-        float(config.pct_sp),
-        0.0,
-    )
-    pct_rp = max(
-        float(config.pct_rp),
-        0.0,
-    )
-    pct_bench = max(
-        float(config.pct_bench),
-        0.0,
-    )
-
-    total_pct = (
-        pct_hitters
-        + pct_sp
-        + pct_rp
-        + pct_bench
-    )
-
-    if total_pct <= 0:
-        pct_hitters = 0.25
-        pct_sp = 0.25
-        pct_rp = 0.25
-        pct_bench = 0.25
-        total_pct = 1.0
-
-    pct_hitters /= total_pct
-    pct_sp /= total_pct
-    pct_rp /= total_pct
-    pct_bench /= total_pct
-
-    role_targets = {
-        "hitters": (
-            pct_hitters
-            * total_upgrade_budget
-        ),
-        "SP": (
-            pct_sp
-            * total_upgrade_budget
-        ),
-        "RP": (
-            pct_rp
-            * total_upgrade_budget
-        ),
-        "bench": (
-            pct_bench
-            * total_upgrade_budget
-        ),
+    return {
+        "Lineup": lineup_count,
+        "SP": int(config.num_starters),
+        "RP": int(config.num_pitchers - config.num_starters),
+        "Bench": bench_count,
     }
 
-    return (
-        role_targets,
-        bench_count,
-        tier_upgrade_values,
-        total_upgrade_budget,
+
+def _normalized_distribution_target(
+    config: SlotRosterConfig,
+) -> tuple[
+    Dict[str, Dict[str, int]],
+    Dict[str, int],
+    Tuple[str, ...],
+]:
+    capacities = _distribution_capacities(config)
+    slot_limits = config.slot_limits()
+
+    active_tiers = tuple(
+        tier
+        for tier in SLOT_TIERS
+        if int(slot_limits.get(tier, 0)) > 0
     )
+
+    if len(active_tiers) < 2:
+        raise ValueError(
+            "A single-tier tournament should use the "
+            "Regular Roster Builder."
+        )
+
+    raw = config.slot_distribution or {}
+
+    target = {
+        group: {
+            tier: 0
+            for tier in SLOT_TIERS
+        }
+        for group in (
+            "Lineup",
+            "SP",
+            "RP",
+            "Bench",
+        )
+    }
+
+    for group in target:
+        group_values = raw.get(group, {})
+
+        for tier in active_tiers:
+            try:
+                value = int(group_values.get(tier, 0))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{group} / {tier} must be a whole number."
+                ) from exc
+
+            if value < 0:
+                raise ValueError(
+                    f"{group} / {tier} cannot be negative."
+                )
+
+            target[group][tier] = value
+
+    for tier in active_tiers:
+        actual = sum(target[group][tier] for group in target)
+        expected = int(slot_limits[tier])
+
+        if actual != expected:
+            raise ValueError(
+                f"{tier} distribution totals {actual}, "
+                f"but the tournament provides {expected}."
+            )
+
+    for group, expected in capacities.items():
+        actual = sum(target[group][tier] for tier in active_tiers)
+
+        if actual != expected:
+            raise ValueError(
+                f"{group} distribution totals {actual}, "
+                f"but the roster structure requires {expected}."
+            )
+
+    return target, capacities, active_tiers
 
 
 def _validate_slot_configuration(
@@ -655,6 +596,8 @@ def _validate_slot_configuration(
         raise ValueError(
             "Starting pitchers cannot exceed total pitchers."
         )
+
+    _normalized_distribution_target(config)
 
 
 def _validate_slot_availability(
@@ -1107,13 +1050,14 @@ def build_slot_roster(
     lineup_count = len(lineup_positions)
 
     (
-        role_targets,
-        bench_count,
-        tier_upgrade_values,
-        total_upgrade_budget,
-    ) = _compute_role_upgrade_targets(
+        distribution_target,
+        capacities,
+        active_entitlement_tiers,
+    ) = _normalized_distribution_target(
         config
     )
+
+    bench_count = capacities["Bench"]
 
     # -------------------------------------------------------------------
     # PRECOMPUTED VALUES
@@ -1230,15 +1174,6 @@ def build_slot_roster(
         .to_dict()
     )
 
-    tier_upgrade_value = {
-        i: int(
-            tier_upgrade_values.get(
-                slot_tier[i],
-                0,
-            )
-        )
-        for i in idx
-    }
 
     pos_elig: Dict[tuple, int] = {}
 
@@ -1350,6 +1285,72 @@ def build_slot_roster(
         pulp.LpBinary,
     )
 
+
+    # Compact entitlement ownership variables.
+    #
+    # Only 4 x active-tier integer variables are needed, regardless of
+    # player-pool size. These describe how many tournament entitlements of
+    # each tier are owned by each roster group.
+    entitlement_owned = pulp.LpVariable.dicts(
+        "entitlement_owned",
+        (
+            (group, tier)
+            for group in (
+                "Lineup",
+                "SP",
+                "RP",
+                "Bench",
+            )
+            for tier in active_entitlement_tiers
+        ),
+        lowBound=0,
+        cat=pulp.LpInteger,
+    )
+
+
+    # Compact entitlement utilization flow.
+    #
+    # flow[group, entitlement_tier, actual_tier] counts how many cards of
+    # actual_tier consume an entitlement_tier owned by that group.
+    #
+    # Only legal downward substitutions are represented:
+    # actual_tier may equal entitlement_tier or be lower.
+    #
+    # This is an aggregate matching model, so it creates at most
+    # 4 * 6 * 6 small integer variables rather than player-by-tier binaries.
+    entitlement_flow = {}
+
+    for group in (
+        "Lineup",
+        "SP",
+        "RP",
+        "Bench",
+    ):
+        for entitlement_tier in active_entitlement_tiers:
+            entitlement_index = SLOT_TIERS.index(
+                entitlement_tier
+            )
+
+            for actual_tier in SLOT_TIERS[
+                entitlement_index:
+            ]:
+                entitlement_flow[
+                    (
+                        group,
+                        entitlement_tier,
+                        actual_tier,
+                    )
+                ] = pulp.LpVariable(
+                    (
+                        "entitlement_flow_"
+                        f"{group}_"
+                        f"{entitlement_tier}_"
+                        f"{actual_tier}"
+                    ),
+                    lowBound=0,
+                    cat=pulp.LpInteger,
+                )
+
     # -------------------------------------------------------------------
     # OBJECTIVE
     # -------------------------------------------------------------------
@@ -1386,89 +1387,47 @@ def build_slot_roster(
         )
     )
 
-    # Premium-tier usage by selected role. The lowest configured slot tier
-    # is worth 0; each tier above it is worth one additional upgrade step.
-    upgrade_lineup = pulp.lpSum(
-        tier_upgrade_value[i]
-        * z[(i, position)]
-        for i in idx
-        for position in lineup_positions
+    # Absolute deviation of entitlement OWNERSHIP from the requested grid.
+    deviation_plus = {}
+    deviation_minus = {}
+
+    for group in (
+        "Lineup",
+        "SP",
+        "RP",
+        "Bench",
+    ):
+        for tier in active_entitlement_tiers:
+            deviation_plus[(group, tier)] = pulp.LpVariable(
+                f"dev_plus_{group}_{tier}",
+                lowBound=0,
+            )
+            deviation_minus[(group, tier)] = pulp.LpVariable(
+                f"dev_minus_{group}_{tier}",
+                lowBound=0,
+            )
+
+            problem += (
+                entitlement_owned[(group, tier)]
+                - int(distribution_target[group][tier])
+                == deviation_plus[(group, tier)]
+                - deviation_minus[(group, tier)]
+            )
+
+    total_absolute_deviation = (
+        pulp.lpSum(deviation_plus.values())
+        + pulp.lpSum(deviation_minus.values())
     )
 
-    upgrade_sp = pulp.lpSum(
-        tier_upgrade_value[i]
-        * sp[i]
-        for i in idx
-    )
+    # Moving one entitlement between groups creates one +1 and one -1.
+    moved_entitlements = 0.5 * total_absolute_deviation
 
-    upgrade_rp = pulp.lpSum(
-        tier_upgrade_value[i]
-        * rp[i]
-        for i in idx
-    )
-
-    upgrade_bench = pulp.lpSum(
-        tier_upgrade_value[i]
-        * bench[i]
-        for i in idx
-    )
-
-    # Soft allocation penalties mirror the Cap builder's philosophy:
-    # encourage the lineup not to fall below its target, while discouraging
-    # SP / RP / Bench from consuming more than their target share.
-    u_hit = pulp.LpVariable(
-        "u_hit_upgrade",
-        lowBound=0,
-    )
-    o_sp = pulp.LpVariable(
-        "o_sp_upgrade",
-        lowBound=0,
-    )
-    o_rp = pulp.LpVariable(
-        "o_rp_upgrade",
-        lowBound=0,
-    )
-    o_bench = pulp.LpVariable(
-        "o_bench_upgrade",
-        lowBound=0,
-    )
-
-    problem += (
-        u_hit
-        >= role_targets["hitters"]
-        - upgrade_lineup
-    )
-
-    problem += (
-        o_sp
-        >= upgrade_sp
-        - role_targets["SP"]
-    )
-
-    problem += (
-        o_rp
-        >= upgrade_rp
-        - role_targets["RP"]
-    )
-
-    problem += (
-        o_bench
-        >= upgrade_bench
-        - role_targets["bench"]
-    )
-
-    strictness_key = _normalize_strictness(
-        config.strictness
-    )
-
+    strictness_key = _normalize_strictness(config.strictness)
     strictness_value = STRICTNESS_K.get(
         strictness_key,
         STRICTNESS_K["balanced"],
     )
 
-    # Scale each upgrade-point penalty into the same general magnitude as
-    # roster score. This keeps the percentages influential without turning
-    # them into hard constraints.
     avg_role_score = float(
         pd.concat(
             [
@@ -1484,36 +1443,152 @@ def build_slot_roster(
         .mean()
     )
 
-    premium_steps_per_player = (
-        total_upgrade_budget
-        / max(float(config.roster_size), 1.0)
-    )
-
-    score_per_upgrade = (
-        avg_role_score
-        / max(premium_steps_per_player, 1.0)
-    )
-
-    penalty_coeff = (
+    deviation_penalty_coeff = (
         strictness_value
-        * score_per_upgrade
-        * 0.35
+        * max(avg_role_score, 1.0)
     )
 
-    tier_shape_penalty = (
-        penalty_coeff
-        * (
-            u_hit
-            + o_sp
-            + o_rp
-            + o_bench
+    # Escalating tolerance for downward substitution.
+    #
+    # We care about two things:
+    #
+    # 1) Local drop distance:
+    #    a one-tier exception can be legitimate; deeper drops should cost more.
+    #
+    # 2) Cumulative premium shortfall:
+    #    a chain such as Perfect->Diamond, Diamond->Gold, Gold->Silver must not
+    #    escape cheaply just because each individual step is only one tier.
+    #
+    # The cumulative term compares, for every premium threshold, how many
+    # actual selected cards are at-or-above that threshold versus how many
+    # entitlements exist at-or-above that threshold.
+    #
+    # Example:
+    #   Missing one Perfect creates a Perfect-threshold shortfall.
+    #   Missing one Perfect AND one Diamond creates shortfall at both
+    #   Perfect and Diamond thresholds, so the cost escalates naturally.
+    #
+    # These are penalties for DEVIATION FROM ENTITLEMENT UTILIZATION, not
+    # permanent values assigned to the tiers themselves.
+
+    drop_distance_factor = {
+        0: 0.00,
+        1: 0.04,
+        2: 0.45,
+        3: 1.25,
+        4: 2.75,
+        5: 4.50,
+    }
+
+    local_downward_substitution_penalty = pulp.lpSum(
+        (
+            max(avg_role_score, 1.0)
+            * drop_distance_factor[
+                SLOT_TIERS.index(actual_tier)
+                - SLOT_TIERS.index(entitlement_tier)
+            ]
+            * flow_var
         )
+        for (
+            group,
+            entitlement_tier,
+            actual_tier,
+        ), flow_var in entitlement_flow.items()
+    )
+
+    # Cumulative utilization shortfalls by premium threshold.
+    #
+    # Threshold 0 = Perfect only
+    # Threshold 1 = Perfect + Diamond
+    # Threshold 2 = Perfect + Diamond + Gold
+    # ...through the tier immediately above the baseline.
+    #
+    # The baseline itself is intentionally excluded because using the baseline
+    # is ordinary roster construction, not a premium shortfall.
+    baseline_tier = active_entitlement_tiers[-1]
+    baseline_index = SLOT_TIERS.index(
+        baseline_tier
+    )
+
+    cumulative_shortfall_vars = {}
+    cumulative_shortfall_penalty_terms = []
+
+    # Escalation by threshold depth. Higher thresholds are more important,
+    # but every additional missing premium layer adds another penalty.
+    threshold_factor = {
+        0: 0.55,   # Perfect threshold
+        1: 0.42,   # Diamond-or-better threshold
+        2: 0.30,   # Gold-or-better threshold
+        3: 0.22,   # Silver-or-better threshold
+        4: 0.16,   # Bronze-or-better threshold
+    }
+
+    for threshold_index in range(
+        baseline_index
+    ):
+        threshold_tiers = SLOT_TIERS[
+            :threshold_index + 1
+        ]
+
+        entitlement_at_or_above = sum(
+            int(
+                config.slot_limits().get(
+                    tier,
+                    0,
+                )
+            )
+            for tier in threshold_tiers
+        )
+
+        actual_at_or_above = pulp.lpSum(
+            x[i]
+            * int(
+                slot_tier[i]
+                in threshold_tiers
+            )
+            for i in idx
+        )
+
+        shortfall = pulp.LpVariable(
+            f"premium_shortfall_{threshold_index}",
+            lowBound=0,
+        )
+
+        problem += (
+            shortfall
+            >= entitlement_at_or_above
+            - actual_at_or_above
+        )
+
+        cumulative_shortfall_vars[
+            threshold_index
+        ] = shortfall
+
+        cumulative_shortfall_penalty_terms.append(
+            (
+                max(avg_role_score, 1.0)
+                * threshold_factor.get(
+                    threshold_index,
+                    0.12,
+                )
+                * shortfall
+            )
+        )
+
+    cumulative_premium_shortfall_penalty = pulp.lpSum(
+        cumulative_shortfall_penalty_terms
+    )
+
+    downward_substitution_penalty = (
+        local_downward_substitution_penalty
+        + cumulative_premium_shortfall_penalty
     )
 
     problem += (
         role_score_term
         + value_tiebreaker
-        - tier_shape_penalty
+        - deviation_penalty_coeff * moved_entitlements
+        - downward_substitution_penalty
     ), "TotalObjective"
 
     # -------------------------------------------------------------------
@@ -1642,6 +1717,144 @@ def build_slot_roster(
         == bench_count
     )
 
+    # ---------------------------------------------------------------
+    # COMPACT TIER-ENTITLEMENT OWNERSHIP
+    # ---------------------------------------------------------------
+
+    # Every tournament entitlement exists exactly once across the groups.
+    for tier in active_entitlement_tiers:
+        problem += (
+            pulp.lpSum(
+                entitlement_owned[(group, tier)]
+                for group in (
+                    "Lineup",
+                    "SP",
+                    "RP",
+                    "Bench",
+                )
+            )
+            == int(config.slot_limits()[tier])
+        )
+
+    # Each group owns exactly as many entitlements as it has roster spots.
+    for group, capacity in capacities.items():
+        problem += (
+            pulp.lpSum(
+                entitlement_owned[(group, tier)]
+                for tier in active_entitlement_tiers
+            )
+            == int(capacity)
+        )
+
+    # Actual selected card tiers must be matched to the entitlements owned
+    # by that group. This is the missing one-to-one utilization relationship,
+    # expressed compactly in aggregate tier counts.
+
+    group_role_expression = {
+        "Lineup": {
+            i: pulp.lpSum(
+                z[(i, position)]
+                for position in lineup_positions
+            )
+            for i in idx
+        },
+        "SP": {
+            i: sp[i]
+            for i in idx
+        },
+        "RP": {
+            i: rp[i]
+            for i in idx
+        },
+        "Bench": {
+            i: bench[i]
+            for i in idx
+        },
+    }
+
+    # Every owned entitlement is consumed exactly once.
+    for group in (
+        "Lineup",
+        "SP",
+        "RP",
+        "Bench",
+    ):
+        for entitlement_tier in active_entitlement_tiers:
+            entitlement_index = SLOT_TIERS.index(
+                entitlement_tier
+            )
+
+            problem += (
+                pulp.lpSum(
+                    entitlement_flow[
+                        (
+                            group,
+                            entitlement_tier,
+                            actual_tier,
+                        )
+                    ]
+                    for actual_tier in SLOT_TIERS[
+                        entitlement_index:
+                    ]
+                )
+                == entitlement_owned[
+                    (group, entitlement_tier)
+                ]
+            )
+
+    # Every actual selected card is matched to exactly one legal entitlement
+    # in its own roster group.
+    for group in (
+        "Lineup",
+        "SP",
+        "RP",
+        "Bench",
+    ):
+        for actual_tier in SLOT_TIERS:
+            actual_selected_count = pulp.lpSum(
+                group_role_expression[group][i]
+                * int(
+                    slot_tier[i] == actual_tier
+                )
+                for i in idx
+            )
+
+            legal_flow_terms = []
+
+            actual_index = SLOT_TIERS.index(
+                actual_tier
+            )
+
+            for entitlement_tier in (
+                active_entitlement_tiers
+            ):
+                entitlement_index = (
+                    SLOT_TIERS.index(
+                        entitlement_tier
+                    )
+                )
+
+                if entitlement_index <= actual_index:
+                    flow_key = (
+                        group,
+                        entitlement_tier,
+                        actual_tier,
+                    )
+
+                    if flow_key in entitlement_flow:
+                        legal_flow_terms.append(
+                            entitlement_flow[
+                                flow_key
+                            ]
+                        )
+
+            problem += (
+                pulp.lpSum(
+                    legal_flow_terms
+                )
+                == actual_selected_count
+            )
+
     # Backup coverage.
     for position in backup_positions:
         problem += (
@@ -1748,11 +1961,62 @@ def build_slot_roster(
     # SOLVE
     # -------------------------------------------------------------------
 
-    status = problem.solve(solver)
+    exact_distribution_constraint_names = []
 
-    status_text = pulp.LpStatus[
-        status
-    ]
+    if strictness_key == "very_strict":
+        for group in (
+            "Lineup",
+            "SP",
+            "RP",
+            "Bench",
+        ):
+            for tier in active_entitlement_tiers:
+                name = f"ExactDistribution_{group}_{tier}"
+
+                problem += (
+                    entitlement_owned[(group, tier)]
+                    == int(distribution_target[group][tier])
+                ), name
+
+                exact_distribution_constraint_names.append(name)
+
+    status = problem.solve(solver)
+    status_text = pulp.LpStatus[status]
+
+    if strictness_key == "very_strict" and status_text != "Optimal":
+        for name in exact_distribution_constraint_names:
+            problem.constraints.pop(name, None)
+
+        problem.setObjective(-total_absolute_deviation)
+
+        deviation_status = problem.solve(solver)
+        deviation_status_text = pulp.LpStatus[deviation_status]
+
+        if deviation_status_text != "Optimal":
+            raise RuntimeError(
+                "Slot roster optimization failed. "
+                f"Status: {deviation_status_text}. "
+                "The requested tier-or-lower slots and roster rules may be "
+                "incompatible with the eligible player pool."
+            )
+
+        minimum_deviation = float(
+            pulp.value(total_absolute_deviation) or 0.0
+        )
+
+        problem += (
+            total_absolute_deviation
+            <= minimum_deviation + 1e-6
+        ), "MinimumNecessaryDistributionDeviation"
+
+        problem.setObjective(
+            role_score_term
+            + value_tiebreaker
+            - downward_substitution_penalty
+        )
+
+        status = problem.solve(solver)
+        status_text = pulp.LpStatus[status]
 
     if status_text != "Optimal":
         raise RuntimeError(
@@ -1881,12 +2145,82 @@ def build_slot_roster(
         .reset_index(drop=True)
     )
 
+    entitlement_actual = {
+        group: {
+            tier: int(
+                round(
+                    float(
+                        pulp.value(
+                            entitlement_owned[(group, tier)]
+                        )
+                        or 0.0
+                    )
+                )
+            )
+            for tier in active_entitlement_tiers
+        }
+        for group in (
+            "Lineup",
+            "SP",
+            "RP",
+            "Bench",
+        )
+    }
+
+    drop_usage = {
+        0: 0,
+        1: 0,
+        2: 0,
+        3: 0,
+        4: 0,
+        5: 0,
+    }
+
+    for (
+        group,
+        entitlement_tier,
+        actual_tier,
+    ), flow_var in entitlement_flow.items():
+        amount = int(
+            round(
+                float(
+                    pulp.value(flow_var)
+                    or 0.0
+                )
+            )
+        )
+
+        distance = (
+            SLOT_TIERS.index(actual_tier)
+            - SLOT_TIERS.index(entitlement_tier)
+        )
+
+        drop_usage[distance] += amount
+
+    premium_shortfall_usage = {
+        threshold_index: int(
+            round(
+                float(
+                    pulp.value(shortfall_var)
+                    or 0.0
+                )
+            )
+        )
+        for threshold_index, shortfall_var
+        in cumulative_shortfall_vars.items()
+    }
+
     summary = summarize_slot_roster(
         roster_df,
         config,
-        role_targets=role_targets,
-        tier_upgrade_values=tier_upgrade_values,
-        total_upgrade_budget=total_upgrade_budget,
+        distribution_target=distribution_target,
+        entitlement_actual=entitlement_actual,
+        moved_entitlements=float(
+            (pulp.value(total_absolute_deviation) or 0.0)
+            / 2.0
+        ),
+        drop_usage=drop_usage,
+        premium_shortfall_usage=premium_shortfall_usage,
     )
 
     return roster_df, summary
@@ -1899,9 +2233,17 @@ def build_slot_roster(
 def summarize_slot_roster(
     roster_df: pd.DataFrame,
     config: SlotRosterConfig,
-    role_targets: Optional[Dict[str, float]] = None,
-    tier_upgrade_values: Optional[Dict[str, int]] = None,
-    total_upgrade_budget: Optional[float] = None,
+    distribution_target: Optional[
+        Dict[str, Dict[str, int]]
+    ] = None,
+    entitlement_actual: Optional[
+        Dict[str, Dict[str, int]]
+    ] = None,
+    moved_entitlements: float = 0.0,
+    drop_usage: Optional[Dict[int, int]] = None,
+    premium_shortfall_usage: Optional[
+        Dict[int, int]
+    ] = None,
 ) -> Dict[str, Any]:
     df = _normalize_slot_pool_df(
         roster_df,
@@ -2043,98 +2385,31 @@ def summarize_slot_roster(
         for group in LISTED_GROUPS
     }
 
-    if tier_upgrade_values is None:
-        tier_upgrade_values = (
-            _compute_tier_upgrade_values(config)
-        )
-
-    if role_targets is None or total_upgrade_budget is None:
+    if distribution_target is None:
         (
-            computed_targets,
-            _bench_count,
-            computed_tier_values,
-            computed_total_budget,
-        ) = _compute_role_upgrade_targets(
-            config
+            distribution_target,
+            _capacities,
+            active_tiers,
+        ) = _normalized_distribution_target(config)
+    else:
+        active_tiers = tuple(
+            tier
+            for tier in SLOT_TIERS
+            if int(config.slot_limits().get(tier, 0)) > 0
         )
 
-        if role_targets is None:
-            role_targets = computed_targets
-
-        if tier_upgrade_values is None:
-            tier_upgrade_values = computed_tier_values
-
-        if total_upgrade_budget is None:
-            total_upgrade_budget = computed_total_budget
-
-    df["TierUpgradeValue"] = (
-        df["SlotTier"]
-        .map(tier_upgrade_values)
-        .fillna(0)
-        .astype(float)
-    )
-
-    role_upgrade_actual = {
-        "hitters": float(
-            df.loc[
-                df["TeamRole"] == "Starter",
-                "TierUpgradeValue",
-            ].sum()
-        ),
-        "SP": float(
-            df.loc[
-                df["TeamRole"] == "SP",
-                "TierUpgradeValue",
-            ].sum()
-        ),
-        "RP": float(
-            df.loc[
-                df["TeamRole"] == "RP",
-                "TierUpgradeValue",
-            ].sum()
-        ),
-        "bench": float(
-            df.loc[
-                df["TeamRole"] == "Bench",
-                "TierUpgradeValue",
-            ].sum()
-        ),
-    }
-
-    actual_upgrade_total = sum(
-        role_upgrade_actual.values()
-    )
-
-    if actual_upgrade_total > 0:
-        role_pct_actual = {
-            key: value / actual_upgrade_total
-            for key, value
-            in role_upgrade_actual.items()
-        }
-    else:
-        role_pct_actual = {
-            "hitters": 0.0,
-            "SP": 0.0,
-            "RP": 0.0,
-            "bench": 0.0,
-        }
-
-    target_total = sum(
-        role_targets.values()
-    )
-
-    if target_total > 0:
-        role_pct_target = {
-            key: value / target_total
-            for key, value
-            in role_targets.items()
-        }
-    else:
-        role_pct_target = {
-            "hitters": 0.25,
-            "SP": 0.25,
-            "RP": 0.25,
-            "bench": 0.25,
+    if entitlement_actual is None:
+        entitlement_actual = {
+            group: {
+                tier: int(distribution_target[group].get(tier, 0))
+                for tier in active_tiers
+            }
+            for group in (
+                "Lineup",
+                "SP",
+                "RP",
+                "Bench",
+            )
         }
 
     return {
@@ -2168,13 +2443,14 @@ def summarize_slot_roster(
         "num_left_pitchers": (
             num_left_pitchers
         ),
-        "role_upgrade_actual": role_upgrade_actual,
-        "role_upgrade_target": role_targets,
-        "role_pct_actual": role_pct_actual,
-        "role_pct_target": role_pct_target,
-        "tier_upgrade_values": tier_upgrade_values,
-        "total_upgrade_budget": float(
-            total_upgrade_budget or 0.0
+        "distribution_target": distribution_target,
+        "entitlement_actual": entitlement_actual,
+        "moved_entitlements": float(moved_entitlements),
+        "drop_usage": dict(
+            drop_usage or {}
+        ),
+        "premium_shortfall_usage": dict(
+            premium_shortfall_usage or {}
         ),
         "strictness": config.strictness,
     }

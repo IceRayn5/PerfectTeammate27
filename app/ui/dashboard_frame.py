@@ -12,7 +12,7 @@ except ImportError:
     Image = None
 
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.1.0"
 GITHUB_OWNER = "IceRayn5"
 GITHUB_REPO = "PerfectTeammate27"
 LATEST_RELEASE_API = (
@@ -125,6 +125,15 @@ class DashboardFrame(ctk.CTkFrame):
             command=self.controller.export_card_list,
         )
         self.view_button.pack(pady=10)
+
+        self.instructions_button = ctk.CTkButton(
+            left_panel,
+            text="Instructions",
+            width=220,
+            height=45,
+            command=self._show_instructions,
+        )
+        self.instructions_button.pack(pady=10)
 
         self.update_button = ctk.CTkButton(
             left_panel,
@@ -360,6 +369,322 @@ class DashboardFrame(ctk.CTkFrame):
             parts.append(0)
 
         return tuple(parts[:3])
+
+    def _show_instructions(self):
+        """
+        Show basic Perfect Teammate usage instructions in a scrollable window.
+        """
+        win = ctk.CTkToplevel(self)
+        win.title("Perfect Teammate 27 Instructions")
+        win.transient(self.winfo_toplevel())
+        win.geometry("760x720")
+        win.minsize(620, 540)
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(0, weight=1)
+
+        content = ctk.CTkScrollableFrame(win)
+        content.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=15,
+            pady=(15, 8),
+        )
+        content.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            content,
+            text="Perfect Teammate 27 Instructions",
+            font=("Segoe UI", 24, "bold"),
+        ).grid(
+            row=0,
+            column=0,
+            sticky="w",
+            padx=15,
+            pady=(15, 5),
+        )
+
+        ctk.CTkLabel(
+            content,
+            text=(
+                "Perfect Teammate is a roster-building and optimization tool "
+                "for OOTP Baseball 27 Perfect Team."
+            ),
+            font=("Segoe UI", 14),
+            justify="left",
+            wraplength=680,
+        ).grid(
+            row=1,
+            column=0,
+            sticky="w",
+            padx=15,
+            pady=(0, 18),
+        )
+
+        sections = [
+            (
+                "1. Export Your Cards from OOTP",
+                (
+                    "Open OOTP Perfect Team and go to the Card Shop. "
+                    "In the upper-right corner, click Export Cards to CSV "
+                    "and save the file somewhere you can easily find it."
+                ),
+            ),
+            (
+                "2. Import Your Card List",
+                (
+                    "From the Perfect Teammate main screen, click Import Card List "
+                    "and select the CSV file exported from OOTP. Perfect Teammate "
+                    "will save the imported card data so you do not need to import "
+                    "again every time the program opens."
+                ),
+            ),
+            (
+                "3. Change Import Path",
+                (
+                    "Use Change Import Path if you want Perfect Teammate to point "
+                    "to a different OOTP export file. This is useful if you save "
+                    "new exports to another location."
+                ),
+            ),
+            (
+                "4. Modifiers",
+                (
+                    "Modifiers control how strongly each individual statistic "
+                    "affects a card's final score. Higher modifiers give that "
+                    "statistic more influence. You can edit modifiers and save "
+                    "different modifier profiles for later use."
+                ),
+            ),
+            (
+                "5. Variants",
+                (
+                    "Use Add / Edit Variants to identify upgraded versions of cards. "
+                    "Variant limits can then be applied when building rosters."
+                ),
+            ),
+            (
+                "6. Regular Roster Builder",
+                (
+                    "Builds a standard roster from the eligible card pool using "
+                    "your current filters, roster settings, modifiers, position "
+                    "requirements, handedness settings, and other roster rules."
+                ),
+            ),
+            (
+                "7. Cap Roster Builder",
+                (
+                    "Builds the best roster possible under a selected salary cap. "
+                    "The Lineup, SP, RP, and Bench percentages control how available "
+                    "cap spending is distributed among those roster groups. "
+                    "Strictness controls how strongly the optimizer follows that "
+                    "allocation."
+                ),
+            ),
+            (
+                "8. Slot Roster Builder",
+                (
+                    "The Slot Roster Builder is designed for tournaments that "
+                    "limit how many roster spots may come from each card tier. "
+                    "The builder first defines the tournament's Slot Tier Limits, "
+                    "then distributes those tier-or-lower entitlements among the "
+                    "Lineup, SP, RP, and Bench before optimizing the final roster."
+                ),
+            ),
+            (
+                "8A. Slot Tier Limits",
+                (
+                    "Enter the number of Perfect, Diamond, Gold, Silver, Bronze, "
+                    "and Iron slots allowed by the tournament. These limits must "
+                    "add up exactly to the selected roster size before a roster "
+                    "can be built. A tier slot means that tier OR LOWER. For "
+                    "example, a Diamond slot may be filled by a Diamond, Gold, "
+                    "Silver, Bronze, or Iron card. A Perfect slot may be filled "
+                    "by any card tier. The tournament Slot Tier Limits are always "
+                    "the hard rule and cannot be exceeded."
+                ),
+            ),
+            (
+                "8B. Allocation Weights",
+                (
+                    "The Lineup, SP, RP, and Bench Allocation Weights determine "
+                    "how Perfect Teammate creates its recommended Slot Tier "
+                    "Distribution. The default is Lineup 50, SP 30, RP 20, "
+                    "Bench 0. These numbers are relative weights and do not need "
+                    "to total 100. They are not permanent values assigned to card "
+                    "tiers. After changing the weights, click Apply Weights to "
+                    "generate a new recommended distribution."
+                ),
+            ),
+            (
+                "8C. Slot Tier Distribution Grid",
+                (
+                    "The distribution grid shows which roster group owns each "
+                    "tournament tier entitlement. Only tiers actually used by the "
+                    "tournament are displayed. Row totals must match the legal "
+                    "roster structure, while column totals must match the Slot "
+                    "Tier Limits. Green totals indicate a valid row or column; "
+                    "red totals indicate an over-allocation or under-allocation. "
+                    "Build Slot Roster remains disabled until the entire grid is "
+                    "legal."
+                ),
+            ),
+            (
+                "8D. Editing the Distribution",
+                (
+                    "Use the up and down arrows beside any grid cell to adjust it "
+                    "one slot at a time. You may also type directly into a cell. "
+                    "Clear Grid to Zero resets the distribution grid without "
+                    "changing the tournament Slot Tier Limits or Allocation "
+                    "Weights. Effective Allocation shows the resulting share of "
+                    "better-than-baseline tier opportunities represented by the "
+                    "current valid grid."
+                ),
+            ),
+            (
+                "8E. Make Grid Legal",
+                (
+                    "After manually changing one or more grid cells, click "
+                    "Make Grid Legal. Perfect Teammate will preserve the values "
+                    "you deliberately changed and rebalance the remaining cells "
+                    "with the smallest practical set of changes needed to make "
+                    "every row and column legal again. If the edited choices "
+                    "cannot be completed legally, the program will leave them "
+                    "unchanged, explain the conflict, and keep Build Slot Roster "
+                    "disabled."
+                ),
+            ),
+            (
+                "8F. Strictness",
+                (
+                    "Strictness controls how willing the optimizer is to move "
+                    "tier entitlements BETWEEN Lineup, SP, RP, and Bench when a "
+                    "better overall roster can be created. Available settings are "
+                    "Very Strict, Strict, Balanced, Loose, and Very Loose. "
+                    "Very Strict follows the distribution as closely as possible "
+                    "and only moves entitlements when necessary. Looser settings "
+                    "allow progressively more movement when player quality "
+                    "justifies it."
+                ),
+            ),
+            (
+                "8G. Downward Substitution",
+                (
+                    "Downward substitution is separate from Strictness. A card "
+                    "may legally fill a higher-tier entitlement with a lower-tier "
+                    "card when that player creates a better or more workable "
+                    "roster. Perfect Teammate uses escalating tolerances so a "
+                    "one-tier drop may occur when justified, while two-tier or "
+                    "larger drops require increasingly stronger reasons. This "
+                    "allows exceptional lower-tier cards to win jobs without "
+                    "allowing premium tournament slots to drift casually into "
+                    "much lower tiers."
+                ),
+            ),
+            (
+                "8H. Roster Structure and Single-Tier Tournaments",
+                (
+                    "The distribution grid automatically respects the selected "
+                    "roster size, number of pitchers, Min SP setting, and DH rule. "
+                    "Min SP identifies how many pitcher spots are selected using "
+                    "the starting-pitcher scoring role; additional starter-capable "
+                    "pitchers may still be selected in the remaining pitcher "
+                    "spots. If every tournament slot is the same card tier, use "
+                    "the Regular Roster Builder instead. Perfect Teammate will "
+                    "reject a single-tier setup in the Slot Roster Builder."
+                ),
+            ),
+            (
+                "9. View Card List",
+                (
+                    "Exports the currently scored card list to Excel so you can "
+                    "review card scores, ratings, variants, and other information "
+                    "outside the app."
+                ),
+            ),
+            (
+                "10. Check for Updates",
+                (
+                    "Use Check for Updates to compare your installed version of "
+                    "Perfect Teammate with the latest public release on GitHub."
+                ),
+            ),
+        ]
+
+        row = 2
+
+        for heading, body in sections:
+            ctk.CTkLabel(
+                content,
+                text=heading,
+                font=("Segoe UI", 16, "bold"),
+            ).grid(
+                row=row,
+                column=0,
+                sticky="w",
+                padx=15,
+                pady=(8, 3),
+            )
+            row += 1
+
+            ctk.CTkLabel(
+                content,
+                text=body,
+                font=("Segoe UI", 13),
+                justify="left",
+                wraplength=680,
+            ).grid(
+                row=row,
+                column=0,
+                sticky="w",
+                padx=15,
+                pady=(0, 8),
+            )
+            row += 1
+
+        ctk.CTkLabel(
+            content,
+            text=(
+                "Tip: After exporting a fresh card list from OOTP, import it again "
+                "so Perfect Teammate is working with your current collection."
+            ),
+            font=("Segoe UI", 13, "bold"),
+            justify="left",
+            wraplength=680,
+        ).grid(
+            row=row,
+            column=0,
+            sticky="w",
+            padx=15,
+            pady=(15, 20),
+        )
+
+        close_frame = ctk.CTkFrame(
+            win,
+            fg_color="transparent",
+        )
+        close_frame.grid(
+            row=1,
+            column=0,
+            sticky="ew",
+            padx=15,
+            pady=(0, 15),
+        )
+        close_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            close_frame,
+            text="Close",
+            width=120,
+            command=win.destroy,
+        ).grid(
+            row=0,
+            column=0,
+        )
+
+        win.update_idletasks()
+        win.lift()
+        win.focus_force()
 
     def _start_update_check(self):
         """
