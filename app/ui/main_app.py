@@ -443,6 +443,9 @@ class App(ctk.CTk):
         )
 
         if scored_df is None:
+            if message == "Import cancelled.":
+                return False
+
             try:
                 messagebox.showerror(
                     "Import failed",
@@ -454,7 +457,7 @@ class App(ctk.CTk):
                     message,
                 )
 
-            return
+            return False
 
         self.scored_df = scored_df
         self.modifiers_dirty = False
@@ -500,6 +503,8 @@ class App(ctk.CTk):
                 dashboard.update_status_display()
             except Exception:
                 pass
+
+        return True
 
     # =============================================================
     # Backend Hooks

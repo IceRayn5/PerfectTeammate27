@@ -190,9 +190,18 @@ class DashboardFrame(ctk.CTkFrame):
 
     def _run_import_with_refresh(self):
         self.controller.show_spinner("Importing card list...")
-        self.controller.run_import()
-        self.controller.refresh_scoring()
-        self.update_status_display()
+
+        try:
+            imported = self.controller.run_import()
+
+            if not imported:
+                return
+
+            self.controller.refresh_scoring()
+            self.update_status_display()
+
+        finally:
+            self.controller.hide_spinner()
 
     def _open_regular_roster(self):
         self.controller.show_spinner("Refreshing Scoring...")
