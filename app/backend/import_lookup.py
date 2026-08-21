@@ -154,6 +154,87 @@ def get_card_value(card_id: str) -> int:
         return 0
 
 
+def get_card_type(card_id: str) -> str:
+    """
+    Return the card's human-readable card type.
+
+    The imported card list stores Card Type as a numeric code.
+    """
+    df = load_import_data()
+
+    if df.empty or card_id not in df.index:
+        return ""
+
+    raw_type = df.loc[card_id].get(
+        "Card Type",
+        "",
+    )
+
+    try:
+        type_number = int(float(raw_type))
+    except (TypeError, ValueError):
+        return str(raw_type).strip()
+
+    type_map = {
+        1: "MLB Live Card",
+        2: "Negro League Star",
+        3: "Rookie Sensation",
+        4: "All-Time Legend",
+        5: "Historical All-Star",
+        6: "Future Legend",
+        7: "Snapshot",
+        8: "Unsung Heroes",
+        9: "Hardware Heroes",
+        10: "Veteran Presence",
+    }
+
+    return type_map.get(
+        type_number,
+        str(type_number),
+    )
+
+
+def get_card_year(card_id: str) -> str:
+    """
+    Return the card's year as display text.
+    """
+    df = load_import_data()
+
+    if df.empty or card_id not in df.index:
+        return ""
+
+    raw_year = df.loc[card_id].get(
+        "Year",
+        "",
+    )
+
+    try:
+        return str(int(float(raw_year)))
+    except (TypeError, ValueError):
+        return str(raw_year).strip()
+
+
+def get_card_search_display(card_id: str) -> str:
+    """
+    Return the standard display string used by searchable card selectors.
+
+    Format:
+      Card ID – Player Name – Card Value – Card Type – Year
+    """
+    name = get_card_name(card_id)
+    value = get_card_value(card_id)
+    card_type = get_card_type(card_id)
+    year = get_card_year(card_id)
+
+    return (
+        f"{card_id} – "
+        f"{name} – "
+        f"{value} – "
+        f"{card_type} – "
+        f"{year}"
+    )
+
+
 def get_name_and_value(card_id: str):
     """Return the card's name and value."""
     return (
