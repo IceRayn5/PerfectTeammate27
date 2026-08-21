@@ -1,5 +1,12 @@
 import customtkinter as ctk
 from tkinter import StringVar
+from typing import List, Optional
+
+from app.backend.import_lookup import (
+    load_import_data,
+    get_card_name,
+    get_card_search_display,
+)
 
 
 class CapRosterBuilderFrame(ctk.CTkFrame):
@@ -12,6 +19,29 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
     def __init__(self, parent, controller):
         super().__init__(parent)
         self.controller = controller
+
+        # ============================================================
+        # ROSTER OVERRIDE STATE
+        # ============================================================
+        self.override_df = load_import_data()
+
+        self.force_include_ids: List[Optional[object]] = [
+            None,
+            None,
+            None,
+        ]
+
+        self.force_exclude_ids: List[Optional[object]] = [
+            None,
+            None,
+            None,
+        ]
+
+        self.force_include_search_vars: List[ctk.StringVar] = []
+        self.force_exclude_search_vars: List[ctk.StringVar] = []
+
+        self.force_include_combos: List[ctk.CTkComboBox] = []
+        self.force_exclude_combos: List[ctk.CTkComboBox] = []
 
         # ============================================================
         # PAGE LAYOUT
@@ -116,6 +146,136 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             row=2,
             column=0,
             sticky="w",
+        )
+
+        # ------------------------------------------------------------
+        # ROSTER OVERRIDES
+        # ------------------------------------------------------------
+        overrides_frame = ctk.CTkFrame(
+            owned_frame
+        )
+        overrides_frame.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            pady=(18, 5),
+        )
+        overrides_frame.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+
+        ctk.CTkLabel(
+            overrides_frame,
+            text="Roster Overrides",
+            font=("Segoe UI", 16, "bold"),
+        ).grid(
+            row=0,
+            column=0,
+            sticky="w",
+            padx=8,
+            pady=(8, 2),
+        )
+
+        ctk.CTkLabel(
+            overrides_frame,
+            text=(
+                "Force up to 3 specific cards onto or off the roster.\n"
+                "Forced-in cards remain subject to roster legality."
+            ),
+            font=("Segoe UI", 11),
+            wraplength=300,
+            justify="left",
+        ).grid(
+            row=1,
+            column=0,
+            sticky="w",
+            padx=8,
+            pady=(0, 8),
+        )
+
+        ctk.CTkLabel(
+            overrides_frame,
+            text="Force Include",
+            font=("Segoe UI", 14, "bold"),
+        ).grid(
+            row=2,
+            column=0,
+            sticky="w",
+            padx=8,
+            pady=(4, 4),
+        )
+
+        include_container = ctk.CTkFrame(
+            overrides_frame,
+            fg_color="transparent",
+        )
+        include_container.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            padx=8,
+        )
+        include_container.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+
+        for index in range(3):
+            self._build_override_slot(
+                parent=include_container,
+                row=index,
+                index=index,
+                mode="include",
+            )
+
+        ctk.CTkLabel(
+            overrides_frame,
+            text="Force Exclude",
+            font=("Segoe UI", 14, "bold"),
+        ).grid(
+            row=4,
+            column=0,
+            sticky="w",
+            padx=8,
+            pady=(12, 4),
+        )
+
+        exclude_container = ctk.CTkFrame(
+            overrides_frame,
+            fg_color="transparent",
+        )
+        exclude_container.grid(
+            row=5,
+            column=0,
+            sticky="ew",
+            padx=8,
+        )
+        exclude_container.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+
+        for index in range(3):
+            self._build_override_slot(
+                parent=exclude_container,
+                row=index,
+                index=index,
+                mode="exclude",
+            )
+
+        ctk.CTkButton(
+            overrides_frame,
+            text="Clear Overrides",
+            width=130,
+            height=28,
+            command=self._clear_all_overrides,
+        ).grid(
+            row=6,
+            column=0,
+            sticky="w",
+            padx=8,
+            pady=(12, 8),
         )
 
         # ------------------------------------------------------------
@@ -1191,6 +1351,346 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
         )
 
     # =================================================================
+    # ROSTER OVERRIDE HELPERS
+    # =================================================================
+    def _build_override_slot(
+        self,
+        parent,
+        row: int,
+        index: int,
+        mode: str,
+    ):
+        slot_frame = ctk.CTkFrame(
+            parent,
+            fg_color="transparent",
+        )
+        slot_frame.grid(
+            row=row,
+            column=0,
+            sticky="ew",
+            pady=3,
+        )
+        slot_frame.grid_columnconfigure(
+            0,
+            weight=1,
+        )
+
+        search_var = ctk.StringVar()
+
+        if mode == "include":
+            self.force_include_search_vars.append(
+                search_var
+            )
+        else:
+            self.force_exclude_search_vars.append(
+                search_var
+            )
+
+        search_entry = ctk.CTkEntry(
+            slot_frame,
+            textvariable=search_var,
+            placeholder_text=f"Search player {index + 1}",
+            width=290,
+        )
+        search_entry.grid(
+            row=0,
+            column=0,
+            sticky="ew",
+            padx=(0, 4),
+        )
+
+        combo = ctk.CTkComboBox(
+            slot_frame,
+            values=[""],
+            width=290,
+            command=lambda display,
+            slot_index=index,
+            slot_mode=mode:
+            self._override_card_selected(
+                display,
+                slot_mode,
+                slot_index,
+            ),
+        )
+        combo.grid(
+            row=1,
+            column=0,
+            sticky="ew",
+            pady=(3, 0),
+            padx=(0, 4),
+        )
+
+        clear_btn = ctk.CTkButton(
+            slot_frame,
+            text="Clear",
+            width=55,
+            height=26,
+            command=lambda
+            slot_index=index,
+            slot_mode=mode:
+            self._clear_override_slot(
+                slot_mode,
+                slot_index,
+            ),
+        )
+        clear_btn.grid(
+            row=0,
+            column=1,
+            rowspan=2,
+            sticky="ns",
+        )
+
+        if mode == "include":
+            self.force_include_combos.append(
+                combo
+            )
+        else:
+            self.force_exclude_combos.append(
+                combo
+            )
+
+        search_entry.bind(
+            "<KeyRelease>",
+            lambda event,
+            slot_index=index,
+            slot_mode=mode:
+            self._update_override_dropdown(
+                slot_mode,
+                slot_index,
+            ),
+        )
+
+    def _get_override_search_var(
+        self,
+        mode: str,
+        index: int,
+    ) -> ctk.StringVar:
+        if mode == "include":
+            return self.force_include_search_vars[
+                index
+            ]
+
+        return self.force_exclude_search_vars[
+            index
+        ]
+
+    def _get_override_combo(
+        self,
+        mode: str,
+        index: int,
+    ) -> ctk.CTkComboBox:
+        if mode == "include":
+            return self.force_include_combos[
+                index
+            ]
+
+        return self.force_exclude_combos[
+            index
+        ]
+
+    def _update_override_dropdown(
+        self,
+        mode: str,
+        index: int,
+    ):
+        search_var = self._get_override_search_var(
+            mode,
+            index,
+        )
+
+        combo = self._get_override_combo(
+            mode,
+            index,
+        )
+
+        term = search_var.get().strip().casefold()
+
+        if mode == "include":
+            self.force_include_ids[index] = None
+        else:
+            self.force_exclude_ids[index] = None
+
+        if not term:
+            combo.configure(
+                values=[""],
+            )
+            combo.set("")
+            return
+
+        if (
+            self.override_df is None
+            or self.override_df.empty
+        ):
+            combo.configure(
+                values=["No imported cards"],
+            )
+            combo.set("No imported cards")
+            return
+
+        results = []
+
+        for card_id in self.override_df.index:
+            try:
+                name = get_card_name(
+                    card_id
+                )
+            except Exception:
+                name = ""
+
+            if term not in name.casefold():
+                continue
+
+            results.append(
+                get_card_search_display(
+                    card_id
+                )
+            )
+
+        results = results[:100]
+
+        if not results:
+            results = ["No matches"]
+
+        combo.configure(
+            values=results,
+        )
+        combo.set(
+            results[0]
+        )
+
+    @staticmethod
+    def _extract_card_id(
+        display: str,
+    ) -> Optional[str]:
+        if not display:
+            return None
+
+        if "–" not in display:
+            return None
+
+        card_id = display.split(
+            "–",
+            1,
+        )[0].strip()
+
+        if not card_id:
+            return None
+
+        return card_id
+
+    def _override_card_selected(
+        self,
+        display: str,
+        mode: str,
+        index: int,
+    ):
+        card_id = self._extract_card_id(
+            display
+        )
+
+        if not card_id:
+            return
+
+        if mode == "include":
+            self.force_include_ids[index] = (
+                card_id
+            )
+        else:
+            self.force_exclude_ids[index] = (
+                card_id
+            )
+
+    def _clear_override_slot(
+        self,
+        mode: str,
+        index: int,
+    ):
+        search_var = self._get_override_search_var(
+            mode,
+            index,
+        )
+
+        combo = self._get_override_combo(
+            mode,
+            index,
+        )
+
+        search_var.set("")
+        combo.configure(
+            values=[""],
+        )
+        combo.set("")
+
+        if mode == "include":
+            self.force_include_ids[index] = None
+        else:
+            self.force_exclude_ids[index] = None
+
+    def _clear_all_overrides(self):
+        for index in range(3):
+            self._clear_override_slot(
+                "include",
+                index,
+            )
+            self._clear_override_slot(
+                "exclude",
+                index,
+            )
+
+    def _get_force_include_ids(
+        self,
+    ) -> List[str]:
+        return [
+            str(card_id)
+            for card_id in self.force_include_ids
+            if card_id is not None
+        ]
+
+    def _get_force_exclude_ids(
+        self,
+    ) -> List[str]:
+        return [
+            str(card_id)
+            for card_id in self.force_exclude_ids
+            if card_id is not None
+        ]
+
+    def _validate_override_selections(
+        self,
+    ) -> Optional[str]:
+        include_ids = self._get_force_include_ids()
+        exclude_ids = self._get_force_exclude_ids()
+
+        if len(include_ids) != len(
+            set(include_ids)
+        ):
+            return (
+                "The same card is selected more than once "
+                "under Force Include."
+            )
+
+        if len(exclude_ids) != len(
+            set(exclude_ids)
+        ):
+            return (
+                "The same card is selected more than once "
+                "under Force Exclude."
+            )
+
+        overlap = (
+            set(include_ids)
+            & set(exclude_ids)
+        )
+
+        if overlap:
+            return (
+                "A card cannot be both Force Include "
+                "and Force Exclude."
+            )
+
+        return None
+
+    # =================================================================
     # UI HELPERS
     # =================================================================
     def _role_row(
@@ -1467,12 +1967,29 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             "minimum_left_pitchers": (
                 minimum_left_pitchers
             ),
+            "force_include_card_ids": (
+                self._get_force_include_ids()
+            ),
+            "force_exclude_card_ids": (
+                self._get_force_exclude_ids()
+            ),
         }
 
     # =================================================================
     # BUILD BUTTON CALLBACK
     # =================================================================
     def _on_build_cap_pressed(self):
+        override_error = (
+            self._validate_override_selections()
+        )
+
+        if override_error:
+            print(
+                "CAP BUILD ERROR:",
+                override_error,
+            )
+            return
+
         filter_cfg = self.get_filter_config()
         cap_cfg = self.get_cap_config()
 
@@ -1533,6 +2050,12 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             ],
             minimum_left_pitchers=cap_cfg[
                 "minimum_left_pitchers"
+            ],
+            force_include_card_ids=cap_cfg[
+                "force_include_card_ids"
+            ],
+            force_exclude_card_ids=cap_cfg[
+                "force_exclude_card_ids"
             ],
         )
 

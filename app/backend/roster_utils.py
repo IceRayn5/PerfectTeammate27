@@ -887,6 +887,7 @@ def get_all_alternates(
         ),
     }
 
+
 # ============================================================
 # HITTER HANDEDNESS GUARDRAIL
 # ============================================================
@@ -1146,24 +1147,7 @@ def ensure_minimum_ls_hitters(
     Ensure the final roster contains at least the requested number of
     left-handed or switch hitters.
 
-    A value of zero means handedness does not matter and the roster is
-    returned unchanged.
-
-    The function first accepts the best roster selected by the normal
-    builder. If that roster falls below the requested minimum, it makes
-    the smallest safe hitter swaps it can find.
-
-    Every swap must preserve:
-      - total roster size
-      - pitcher count
-      - unique Card ID
-      - unique player
-      - starting-lineup position
-      - defensive coverage
-      - listed-position maximums
-      - variant limit
-
-    Pitchers are never replaced by this function.
+    ForceIncluded cards are never eligible to be removed by this repair pass.
     """
     try:
         minimum_required = int(
@@ -1219,7 +1203,6 @@ def ensure_minimum_ls_hitters(
     if current_ls_count >= minimum_required:
         return roster
 
-    # Ensure the fields used by the swap evaluation are numeric.
     numeric_cols = (
         list(POSITION_COLS.values())
         + [
@@ -1250,7 +1233,6 @@ def ensure_minimum_ls_hitters(
             axis=1,
         )
 
-    # Continue making one safe swap at a time until the minimum is met.
     while current_ls_count < minimum_required:
         roster_ids = set(
             roster["Card ID"].tolist()
@@ -1260,7 +1242,6 @@ def ensure_minimum_ls_hitters(
             roster["PlayerName"].tolist()
         )
 
-        # Only unrostered L/S hitters can solve the shortage.
         available_candidates = candidates[
             (~candidates["Card ID"].isin(roster_ids))
             & (
@@ -1299,11 +1280,13 @@ def ensure_minimum_ls_hitters(
                 f"eligible for a roster spot."
             )
 
-        # Only replace hitters who do not already satisfy the rule.
         removable_indices = []
 
         for index, row in roster.iterrows():
             if row.get("RosterGroup") != "Hitter":
+                continue
+
+            if bool(row.get("ForceIncluded", False)):
                 continue
 
             if _is_ls_hitter(row):
@@ -1339,13 +1322,9 @@ def ensure_minimum_ls_hitters(
                     starting_assignment,
                 )
 
-                # A starting player must be replaced by somebody who
-                # can play the same assigned role.
                 if starting_assignment and candidate_score <= 0:
                     continue
 
-                # Bench replacements must still possess real overall
-                # hitter value.
                 if (
                     not starting_assignment
                     and candidate_score <= 0
@@ -1357,6 +1336,7 @@ def ensure_minimum_ls_hitters(
                     starting_assignment
                 )
                 replacement["RosterGroup"] = "Hitter"
+                replacement["ForceIncluded"] = False
 
                 hypothetical = roster.drop(
                     index=outgoing_index
@@ -1371,21 +1351,18 @@ def ensure_minimum_ls_hitters(
                     sort=False,
                 )
 
-                # Preserve defensive depth.
                 if not _coverage_is_preserved(
                     roster,
                     hypothetical,
                 ):
                     continue
 
-                # Preserve listed-position maximums.
                 if not _listed_limits_are_valid(
                     hypothetical,
                     listed_group_limits,
                 ):
                     continue
 
-                # Preserve the variant limit.
                 if (
                     variant_limit is not None
                     and variant_limit >= 0
@@ -1395,7 +1372,6 @@ def ensure_minimum_ls_hitters(
                 ):
                     continue
 
-                # Prefer the swap that sacrifices the least score.
                 score_loss = (
                     outgoing_score
                     - candidate_score
@@ -1429,7 +1405,8 @@ def ensure_minimum_ls_hitters(
                 f"The current roster contains {current_ls_count}, "
                 f"but every possible swap would break defensive "
                 f"coverage, a listed-position maximum, the variant "
-                f"limit, or a starting-lineup assignment."
+                f"limit, a starting-lineup assignment, or would "
+                f"require removing a Force Include card."
             )
 
         roster = roster.drop(
@@ -1454,6 +1431,7 @@ def ensure_minimum_ls_hitters(
     return roster.reset_index(
         drop=True
     )
+
 
 # ============================================================
 # LEFT-HANDED PITCHER GUARDRAIL
@@ -1553,21 +1531,7 @@ def ensure_minimum_left_pitchers(
     Ensure the final roster contains at least the requested number of
     left-handed pitchers.
 
-    A value of zero means handedness does not matter and the roster is
-    returned unchanged.
-
-    Only cards explicitly selected into SP or RP roles count. Hitters never
-    count, including left-handed hitters and two-way cards selected as hitters.
-
-    Every repair swap preserves:
-      - total roster size
-      - exact SP/RP slot counts
-      - unique Card ID
-      - unique player
-      - pitcher-role eligibility
-      - variant limit
-
-    The valid swap with the smallest score loss is chosen each time.
+    ForceIncluded cards are never eligible to be removed by this repair pass.
     """
     try:
         minimum_required = int(
@@ -1699,6 +1663,13 @@ def ensure_minimum_left_pitchers(
                 )
             ].copy()
 
+            if "ForceIncluded" in outgoing_pool.columns:
+                outgoing_pool = outgoing_pool[
+                    ~outgoing_pool["ForceIncluded"]
+                    .fillna(False)
+                    .astype(bool)
+                ].copy()
+
             if outgoing_pool.empty:
                 continue
 
@@ -1790,6 +1761,7 @@ def ensure_minimum_left_pitchers(
                             "StartingLineup",
                             "",
                         )
+                        replacement["ForceIncluded"] = False
 
                         best_swap = {
                             "key": swap_key,
@@ -1802,7 +1774,8 @@ def ensure_minimum_left_pitchers(
                 f"Could not safely satisfy the minimum of "
                 f"{minimum_required} left-handed pitchers. "
                 f"Every possible same-role swap would violate pitcher "
-                f"eligibility, player uniqueness, or the variant limit."
+                f"eligibility, player uniqueness, the variant limit, "
+                f"or would require removing a Force Include card."
             )
 
         outgoing_index = best_swap[

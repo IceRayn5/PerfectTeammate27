@@ -159,6 +159,11 @@ class CapRosterConfig:
     # Zero means handedness does not matter.
     minimum_left_pitchers: int = 0
 
+    # Temporary UI plumbing for roster overrides.
+    # Accepted by the config, but intentionally NOT enforced yet.
+    force_include_card_ids: Tuple[str, ...] = ()
+    force_exclude_card_ids: Tuple[str, ...] = ()
+
     # Column names.
     score_col: str = "TotalScore"
     value_col: str = "Card Value"
@@ -705,6 +710,491 @@ def _prepare_two_way_scores(
 
 
 # ---------------------------------------------------------------------------
+# FORCE EXCLUDE HELPERS
+# ---------------------------------------------------------------------------
+
+def _card_id_key(value: Any) -> str:
+    """
+    Normalize Card IDs so UI string values compare reliably with
+    values loaded from Excel/pandas.
+    """
+    if value is None:
+        return ""
+
+    text = str(value).strip()
+
+    if text.endswith(".0"):
+        possible_int = text[:-2]
+
+        if possible_int.lstrip("-").isdigit():
+            return possible_int
+
+    return text
+
+
+def _apply_force_excludes(
+    df: pd.DataFrame,
+    config: CapRosterConfig,
+) -> pd.DataFrame:
+    """
+    Remove specifically excluded cards from the Cap candidate pool.
+
+    Force Exclude is card-specific. Other versions of the same player
+    remain eligible unless separately excluded.
+    """
+    exclude_keys = {
+        _card_id_key(card_id)
+        for card_id in (
+            config.force_exclude_card_ids
+            or ()
+        )
+        if _card_id_key(card_id)
+    }
+
+    if not exclude_keys:
+        return df.copy()
+
+    if "Card ID" not in df.columns:
+        raise ValueError(
+            "Force Exclude cannot be applied because the card pool "
+            "does not contain Card ID."
+        )
+
+    card_keys = df["Card ID"].apply(
+        _card_id_key
+    )
+
+    return df[
+        ~card_keys.isin(
+            exclude_keys
+        )
+    ].copy()
+
+
+# ---------------------------------------------------------------------------
+# FORCE INCLUDE HELPERS
+# ---------------------------------------------------------------------------
+
+def _normalize_listed_position_for_force(
+    row: pd.Series,
+) -> str:
+    """
+    Return the card's listed/primary position for Force Include assignment.
+
+    Forced cards are never reassigned away from their listed position.
+    Pitcher cards return "P"; their SP/RP role is resolved separately.
+    """
+    primary_name = row.get(
+        "Primary Position Name",
+        "",
+    )
+
+    text = _normalize_position_text(
+        primary_name
+    )
+
+    compact = text.replace(
+        " ",
+        "",
+    )
+
+    name_map = {
+        "P": "P",
+        "SP": "P",
+        "RP": "P",
+        "CL": "P",
+        "PITCHER": "P",
+        "STARTINGPITCHER": "P",
+        "RELIEFPITCHER": "P",
+        "CLOSER": "P",
+        "C": "C",
+        "CA": "C",
+        "CATCHER": "C",
+        "1B": "1B",
+        "FIRSTBASE": "1B",
+        "2B": "2B",
+        "SECONDBASE": "2B",
+        "3B": "3B",
+        "THIRDBASE": "3B",
+        "SS": "SS",
+        "SHORTSTOP": "SS",
+        "LF": "LF",
+        "LEFTFIELD": "LF",
+        "CF": "CF",
+        "CENTERFIELD": "CF",
+        "CENTREFIELD": "CF",
+        "RF": "RF",
+        "RIGHTFIELD": "RF",
+        "DH": "DH",
+        "DESIGNATEDHITTER": "DH",
+    }
+
+    if compact in name_map:
+        return name_map[
+            compact
+        ]
+
+    raw_position = row.get(
+        "Position"
+    )
+
+    try:
+        numeric = float(
+            raw_position
+        )
+
+        if numeric.is_integer():
+            return {
+                1: "P",
+                2: "C",
+                3: "1B",
+                4: "2B",
+                5: "3B",
+                6: "SS",
+                7: "LF",
+                8: "CF",
+                9: "RF",
+                10: "DH",
+                11: "P",
+                12: "P",
+                13: "P",
+            }.get(
+                int(numeric),
+                "",
+            )
+
+    except (
+        TypeError,
+        ValueError,
+    ):
+        pass
+
+    return ""
+
+
+def _forced_pitcher_role(
+    row: pd.Series,
+) -> str:
+    """
+    Preserve the card's listed pitcher role.
+
+      11 -> SP
+      12 -> RP
+      13 -> RP (closer counts as bullpen)
+    """
+    value = row.get(
+        "Pitcher Role",
+        11,
+    )
+
+    try:
+        role_number = int(
+            float(value)
+        )
+    except (
+        TypeError,
+        ValueError,
+    ):
+        role_number = 11
+
+    if role_number == 11:
+        return "SP"
+
+    if role_number in {
+        12,
+        13,
+    }:
+        return "RP"
+
+    return "SP"
+
+
+def _force_player_key(
+    row: pd.Series,
+) -> str:
+    last = str(
+        row.get(
+            "LastName",
+            "",
+        )
+    ).strip()
+
+    first = str(
+        row.get(
+            "FirstName",
+            "",
+        )
+    ).strip()
+
+    return f"{last}|{first}"
+
+
+def _resolve_force_includes(
+    df: pd.DataFrame,
+    config: CapRosterConfig,
+) -> List[Dict[str, Any]]:
+    """
+    Resolve specific Force Include Card IDs against the already-filtered
+    Cap candidate pool.
+
+    Forced pitchers:
+      listed SP -> SP
+      listed RP/CL -> RP
+
+    Forced hitters:
+      may start only at their listed position,
+      otherwise remain on the bench.
+    """
+    include_ids = [
+        card_id
+        for card_id in (
+            config.force_include_card_ids
+            or ()
+        )
+        if _card_id_key(
+            card_id
+        )
+    ]
+
+    if not include_ids:
+        return []
+
+    include_keys = [
+        _card_id_key(
+            card_id
+        )
+        for card_id in include_ids
+    ]
+
+    if len(
+        include_keys
+    ) != len(
+        set(
+            include_keys
+        )
+    ):
+        raise ValueError(
+            "The same card is selected more than once "
+            "under Force Include."
+        )
+
+    exclude_keys = {
+        _card_id_key(
+            card_id
+        )
+        for card_id in (
+            config.force_exclude_card_ids
+            or ()
+        )
+        if _card_id_key(
+            card_id
+        )
+    }
+
+    overlap = (
+        set(
+            include_keys
+        )
+        & exclude_keys
+    )
+
+    if overlap:
+        raise ValueError(
+            "A card cannot be both Force Include "
+            "and Force Exclude."
+        )
+
+    if "Card ID" not in df.columns:
+        raise ValueError(
+            "Force Include cannot be applied because the "
+            "candidate pool does not contain Card ID."
+        )
+
+    pool_card_keys = df[
+        "Card ID"
+    ].apply(
+        _card_id_key
+    )
+
+    forced: List[
+        Dict[str, Any]
+    ] = []
+
+    forced_player_keys = set()
+
+    for requested_id, requested_key in zip(
+        include_ids,
+        include_keys,
+    ):
+        matches = df[
+            pool_card_keys
+            == requested_key
+        ]
+
+        if matches.empty:
+            raise ValueError(
+                f"Force Include card {requested_id} is not eligible "
+                f"under the current filters, minimum salary, "
+                f"or tournament settings."
+            )
+
+        row_index = matches.index[
+            0
+        ]
+
+        row = matches.iloc[
+            0
+        ]
+
+        player_key = _force_player_key(
+            row
+        )
+
+        if player_key != "|":
+            if (
+                player_key
+                in forced_player_keys
+            ):
+                first_name = str(
+                    row.get(
+                        "FirstName",
+                        "",
+                    )
+                ).strip()
+
+                last_name = str(
+                    row.get(
+                        "LastName",
+                        "",
+                    )
+                ).strip()
+
+                player_name = " ".join(
+                    part
+                    for part in [
+                        first_name,
+                        last_name,
+                    ]
+                    if part
+                )
+
+                raise ValueError(
+                    f"Force Include contains more than one card "
+                    f"for {player_name or 'the same player'}. "
+                    f"A player may only appear once on the roster."
+                )
+
+            forced_player_keys.add(
+                player_key
+            )
+
+        listed_position = (
+            _normalize_listed_position_for_force(
+                row
+            )
+        )
+
+        if listed_position == "P":
+            forced.append(
+                {
+                    "index": row_index,
+                    "card_id": requested_key,
+                    "role": _forced_pitcher_role(
+                        row
+                    ),
+                    "position": None,
+                }
+            )
+
+            continue
+
+        if listed_position not in {
+            "C",
+            "1B",
+            "2B",
+            "3B",
+            "SS",
+            "LF",
+            "CF",
+            "RF",
+            "DH",
+        }:
+            raise ValueError(
+                f"Force Include card {requested_id} has an "
+                f"unknown listed position."
+            )
+
+        if (
+            listed_position == "DH"
+            and not config.use_dh
+        ):
+            raise ValueError(
+                f"Force Include card {requested_id} is listed as DH, "
+                f"but Designated Hitter is disabled."
+            )
+
+        forced.append(
+            {
+                "index": row_index,
+                "card_id": requested_key,
+                "role": "Hitter",
+                "position": listed_position,
+            }
+        )
+
+    forced_salary = sum(
+        float(
+            df.at[
+                item["index"],
+                config.value_col,
+            ]
+        )
+        for item in forced
+    )
+
+    if forced_salary > config.cap:
+        raise ValueError(
+            f"The Force Include cards cost {forced_salary:.0f}, "
+            f"which exceeds the cap of {config.cap}."
+        )
+
+    forced_sp_count = sum(
+        item["role"] == "SP"
+        for item in forced
+    )
+
+    forced_pitcher_count = sum(
+        item["role"] in {
+            "SP",
+            "RP",
+        }
+        for item in forced
+    )
+
+    if (
+        forced_sp_count
+        > config.num_starters
+    ):
+        raise ValueError(
+            f"Force Include selects {forced_sp_count} listed "
+            f"starting pitchers, but the roster is configured "
+            f"for exactly {config.num_starters} SP."
+        )
+
+    if (
+        forced_pitcher_count
+        > config.num_pitchers
+    ):
+        raise ValueError(
+            f"Force Include selects {forced_pitcher_count} pitchers, "
+            f"but the roster is configured for only "
+            f"{config.num_pitchers} pitchers."
+        )
+
+    return forced
+
+
+# ---------------------------------------------------------------------------
 # PUBLIC API
 # ---------------------------------------------------------------------------
 
@@ -728,6 +1218,14 @@ def build_cap_roster(
         config,
     )
 
+    # Force Exclude is applied before all optimization work.
+    # With no exclusions selected, this preserves the original
+    # Cap optimizer behavior exactly.
+    df = _apply_force_excludes(
+        df,
+        config,
+    )
+
     df = _add_listed_groups(df)
 
     df = _prepare_two_way_scores(
@@ -746,6 +1244,13 @@ def build_cap_roster(
             "No players meet the minimum salary requirement "
             "for this tournament."
         )
+
+    forced_includes = (
+        _resolve_force_includes(
+            df,
+            config,
+        )
+    )
 
     if len(df) < config.roster_size:
         raise ValueError(
@@ -1263,6 +1768,134 @@ def build_cap_roster(
             <= 1
         )
 
+    # Force Include cards are hard constraints.
+    # A forced hitter may start only at the card's listed position,
+    # or remain on the bench. It may never be reassigned elsewhere.
+    for forced_item in forced_includes:
+        i = forced_item[
+            "index"
+        ]
+
+        role = forced_item[
+            "role"
+        ]
+
+        listed_position = (
+            forced_item[
+                "position"
+            ]
+        )
+
+        prob += (
+            x[i] == 1
+        )
+
+        if role == "SP":
+            if (
+                starter_eligible[i]
+                <= 0
+            ):
+                raise ValueError(
+                    f"Force Include card "
+                    f"{forced_item['card_id']} is listed as SP "
+                    f"but is not eligible for an SP role under "
+                    f"the current control/scoring settings."
+                )
+
+            prob += (
+                sp[i] == 1
+            )
+
+        elif role == "RP":
+            if (
+                pitcher_eligible[i]
+                <= 0
+            ):
+                raise ValueError(
+                    f"Force Include card "
+                    f"{forced_item['card_id']} is listed as RP/CL "
+                    f"but is not eligible for a pitcher role under "
+                    f"the current control/scoring settings."
+                )
+
+            prob += (
+                rp[i] == 1
+            )
+
+        elif role == "Hitter":
+            if (
+                hitter_eligible[i]
+                <= 0
+            ):
+                raise ValueError(
+                    f"Force Include card "
+                    f"{forced_item['card_id']} has no usable hitter "
+                    f"score and cannot fill a hitter roster spot."
+                )
+
+            prob += (
+                sp[i] == 0
+            )
+
+            prob += (
+                rp[i] == 0
+            )
+
+            for lineup_position in (
+                lineup_positions
+            ):
+                if (
+                    lineup_position
+                    == listed_position
+                ):
+                    continue
+
+                prob += (
+                    z[
+                        (
+                            i,
+                            lineup_position,
+                        )
+                    ]
+                    == 0
+                )
+
+            if (
+                listed_position
+                in lineup_positions
+            ):
+                if (
+                    pos_elig[
+                        (
+                            i,
+                            listed_position,
+                        )
+                    ]
+                    <= 0
+                ):
+                    raise ValueError(
+                        f"Force Include card "
+                        f"{forced_item['card_id']} is listed at "
+                        f"{listed_position}, but the imported card data "
+                        f"does not show it as playable there."
+                    )
+
+                prob += (
+                    z[
+                        (
+                            i,
+                            listed_position,
+                        )
+                    ]
+                    + bench[i]
+                    == 1
+                )
+
+            else:
+                prob += (
+                    bench[i] == 1
+                )
+
     # Exact bench count follows from roster size,
     # pitcher count, and active lineup size.
     prob += (
@@ -1415,6 +2048,20 @@ def build_cap_roster(
     )
 
     roster_df["OnRoster"] = 1
+
+    forced_index_set = {
+        item["index"]
+        for item in forced_includes
+    }
+
+    roster_df[
+        "ForceIncluded"
+    ] = [
+        roster_index
+        in forced_index_set
+        for roster_index
+        in roster_df.index
+    ]
 
     team_roles = []
     lineup_position_values = []

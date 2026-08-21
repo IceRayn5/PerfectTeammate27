@@ -1,10 +1,12 @@
 import pandas as pd
-from typing import Set, List
+from typing import Set, List, Optional, Any
 
 from app.backend.roster_utils import (
     get_player_name,
     prepare_two_way_scores,
     build_listed_group_limits,
+    count_listed_groups,
+    normalize_listed_position,
     select_starting_pitchers,
     select_additional_pitchers,
     select_starting_lineup,
@@ -17,7 +19,313 @@ from app.backend.roster_utils import (
 TOTAL_ROSTER_SIZE = 26
 
 
+# ============================================================
+# OVERRIDE HELPERS
+# ============================================================
 
+def _card_id_key(value: Any) -> str:
+    """
+    Normalize a Card ID for reliable comparisons between UI strings
+    and numeric values loaded from pandas / Excel.
+    """
+    if value is None:
+        return ""
+
+    text = str(value).strip()
+
+    if text.endswith(".0"):
+        possible_int = text[:-2]
+        if possible_int.lstrip("-").isdigit():
+            return possible_int
+
+    return text
+
+
+def _is_variant_row(row: pd.Series) -> bool:
+    """
+    Match the existing variant rule used by roster_utils:
+    a card is a variant when Level is not blank / None.
+    """
+    level = row.get("Level", "None")
+
+    if level is None:
+        return False
+
+    level_text = str(level).strip().casefold()
+
+    return level_text not in {
+        "",
+        "none",
+        "nan",
+    }
+
+
+def _normalize_pitcher_role(value: Any) -> str:
+    """
+    Convert OOTP pitcher-role values to the roster role used internally.
+
+    11 -> SP
+    12 -> RP
+    13 -> RP (closer counts as bullpen)
+    """
+    if value is None:
+        return "SP"
+
+    text = str(value).strip()
+
+    if text.endswith(".0"):
+        text = text[:-2]
+
+    try:
+        role_number = int(text)
+    except (TypeError, ValueError):
+        role_number = 11
+
+    if role_number == 11:
+        return "SP"
+
+    if role_number in {12, 13}:
+        return "RP"
+
+    return "SP"
+
+
+def _find_card_row(
+    df: pd.DataFrame,
+    requested_card_id: Any,
+) -> Optional[pd.Series]:
+    """
+    Find one card in df using a normalized Card ID comparison.
+    """
+    requested_key = _card_id_key(
+        requested_card_id
+    )
+
+    if not requested_key:
+        return None
+
+    if "Card ID" not in df.columns:
+        return None
+
+    keys = df["Card ID"].apply(
+        _card_id_key
+    )
+
+    matches = df[
+        keys == requested_key
+    ]
+
+    if matches.empty:
+        return None
+
+    return matches.iloc[0].copy()
+
+
+def _validate_forced_listed_limits(
+    forced_df: pd.DataFrame,
+    listed_group_limits,
+) -> None:
+    """
+    Confirm the forced hitter cards do not themselves exceed any listed
+    position maximum.
+    """
+    if forced_df is None or forced_df.empty:
+        return
+
+    counts = count_listed_groups(
+        forced_df
+    )
+
+    labels = {
+        "C": "catchers",
+        "IF": "infielders",
+        "OF": "outfielders",
+        "DH": "designated hitters",
+    }
+
+    for group, limit in listed_group_limits.items():
+        current = counts.get(
+            group,
+            0,
+        )
+
+        if current > limit:
+            raise ValueError(
+                f"Force Include selects {current} listed "
+                f"{labels.get(group, group)} but the current "
+                f"maximum is {limit}."
+            )
+
+
+def _prepare_forced_cards(
+    df: pd.DataFrame,
+    force_include_card_ids: List[Any],
+    total_pitchers: int,
+    use_dh: bool,
+    variant_limit: int,
+    listed_group_limits,
+) -> pd.DataFrame:
+    """
+    Validate and prepare Force Include cards.
+
+    Forced cards always use their listed / primary position.
+
+    Pitchers:
+      listed SP -> SP
+      listed RP/CL -> RP
+
+    Hitters:
+      listed hitter position remains authoritative for roster grouping.
+      Forced hitters are rostered as hitters and may later be used as
+      starters or bench players by the normal roster process.
+
+    Every forced row receives ForceIncluded=True so later repair passes
+    can protect it.
+    """
+    include_ids = [
+        card_id
+        for card_id in (
+            force_include_card_ids
+            or []
+        )
+        if _card_id_key(card_id)
+    ]
+
+    if not include_ids:
+        return pd.DataFrame()
+
+    normalized_ids = [
+        _card_id_key(card_id)
+        for card_id in include_ids
+    ]
+
+    if len(normalized_ids) != len(
+        set(normalized_ids)
+    ):
+        raise ValueError(
+            "The same card is selected more than once "
+            "under Force Include."
+        )
+
+    forced_rows: List[pd.Series] = []
+    forced_player_names: Set[str] = set()
+
+    for requested_id in include_ids:
+        row = _find_card_row(
+            df,
+            requested_id,
+        )
+
+        if row is None:
+            raise ValueError(
+                f"Force Include card {requested_id} is not eligible "
+                f"under the current roster filters/settings."
+            )
+
+        player_name = get_player_name(
+            row
+        )
+
+        if player_name in forced_player_names:
+            raise ValueError(
+                f"Force Include contains more than one card for "
+                f"{player_name}. A player may only appear once "
+                f"on the roster."
+            )
+
+        forced_player_names.add(
+            player_name
+        )
+
+        listed_position = normalize_listed_position(
+            row.get(
+                "Position",
+                "",
+            )
+        )
+
+        row["PlayerName"] = player_name
+        row["ForceIncluded"] = True
+        row["StartingLineup"] = ""
+
+        if listed_position == "P":
+            pitcher_role = _normalize_pitcher_role(
+                row.get(
+                    "Pitcher Role",
+                    11,
+                )
+            )
+
+            row["RosterGroup"] = "Pitcher"
+            row["PitcherSelectionRole"] = pitcher_role
+
+        else:
+            if listed_position == "DH" and not use_dh:
+                raise ValueError(
+                    f"{player_name} cannot be Force Included because "
+                    f"the card is listed as DH and Designated Hitter "
+                    f"is disabled."
+                )
+
+            row["RosterGroup"] = "Hitter"
+            row["PitcherSelectionRole"] = ""
+
+        forced_rows.append(
+            row
+        )
+
+    forced_df = pd.DataFrame(
+        forced_rows
+    ).reset_index(
+        drop=True
+    )
+
+    forced_pitcher_count = int(
+        (
+            forced_df["RosterGroup"]
+            == "Pitcher"
+        ).sum()
+    )
+
+    if forced_pitcher_count > total_pitchers:
+        raise ValueError(
+            f"Force Include selects {forced_pitcher_count} pitchers, "
+            f"but the roster is configured for only "
+            f"{total_pitchers} pitchers."
+        )
+
+    forced_variant_count = sum(
+        _is_variant_row(row)
+        for _, row in forced_df.iterrows()
+    )
+
+    if (
+        variant_limit is not None
+        and variant_limit >= 0
+        and forced_variant_count > variant_limit
+    ):
+        raise ValueError(
+            f"Force Include selects {forced_variant_count} variant "
+            f"cards, but the current variant limit is "
+            f"{variant_limit}."
+        )
+
+    _validate_forced_listed_limits(
+        forced_df,
+        listed_group_limits,
+    )
+
+    if len(forced_df) > TOTAL_ROSTER_SIZE:
+        raise ValueError(
+            "Force Include selects more cards than the roster can hold."
+        )
+
+    return forced_df
+
+
+# ============================================================
+# REGULAR ROSTER BUILDER
+# ============================================================
 
 def build_regular_roster(
     df: pd.DataFrame,
@@ -33,6 +341,8 @@ def build_regular_roster(
     two_way_value_percent: int = 0,
     minimum_ls_hitters: int = 0,
     minimum_left_pitchers: int = 0,
+    force_include_card_ids: Optional[List[Any]] = None,
+    force_exclude_card_ids: Optional[List[Any]] = None,
 ):
     """
     Build the 26-man regular roster using:
@@ -40,35 +350,46 @@ def build_regular_roster(
       - relievers
       - starting lineup
       - backups
+      - optional Force Include / Force Exclude overrides
 
     df should already be UI-filtered and scored.
+
+    Force Exclude:
+      - removes the specific selected cards from the candidate pool.
+
+    Force Include:
+      - requires the specific selected cards to remain on the roster.
+      - forced cards must already be legal under the active filters.
+      - forced cards always use their listed / primary position.
+      - listed SP stays SP.
+      - listed RP/CL stays bullpen.
+      - listed hitters remain hitters at their listed position group.
+      - forced cards still obey variant limits, listed-position maximums,
+        pitcher counts, DH legality, and all other roster rules.
 
     Hard rule enforced here:
       Any card treated as a pitcher (Score_SP > 0 or Score_P > 0)
       with Control < min_control is removed from the pool entirely.
-
-    Phase II.A / II.B:
-      - Two-way value is applied at build time through Score_TwoWay_SP
-        and Score_TwoWay_P.
-      - Listed-position maximums are maximums only, not targets.
-      - Listed position affects only roster group counting.
-      - Playable positions still drive defensive coverage.
-
-    Phase III.E:
-      - minimum_ls_hitters controls the minimum number of left-handed
-        or switch-hitting cards among the selected hitter group.
-      - A value of 0 means handedness does not matter.
-      - The initial best roster is built first.
-      - A final repair pass makes safe hitter swaps only when required.
-      - minimum_left_pitchers counts only cards selected into SP or RP roles.
-      - Two-way cards count only when selected into those pitcher roles.
     """
+
+    force_include_card_ids = (
+        force_include_card_ids
+        or []
+    )
+
+    force_exclude_card_ids = (
+        force_exclude_card_ids
+        or []
+    )
 
     # ------------------------------------------------------------------
     # COPY + REQUIRED FIELDS
     # ------------------------------------------------------------------
     df = df.copy()
-    df["PlayerName"] = df.apply(get_player_name, axis=1)
+    df["PlayerName"] = df.apply(
+        get_player_name,
+        axis=1,
+    )
 
     if "StartingLineup" not in df.columns:
         df["StartingLineup"] = ""
@@ -78,7 +399,6 @@ def build_regular_roster(
             .fillna("")
         )
 
-    # Ensure numeric pitcher scoring/control fields.
     for col in [
         "Control",
         "Score_SP",
@@ -92,7 +412,6 @@ def build_regular_roster(
         else:
             df[col] = 0
 
-    # Ensure hitter score is numeric for the handedness repair pass.
     if "Score_Best" in df.columns:
         df["Score_Best"] = pd.to_numeric(
             df["Score_Best"],
@@ -101,9 +420,43 @@ def build_regular_roster(
     else:
         df["Score_Best"] = 0
 
-    # Ensure batting-handedness field exists.
     if "Bats" not in df.columns:
         df["Bats"] = ""
+
+    # ------------------------------------------------------------------
+    # BASIC OVERRIDE VALIDATION
+    # ------------------------------------------------------------------
+    include_keys = {
+        _card_id_key(card_id)
+        for card_id in force_include_card_ids
+        if _card_id_key(card_id)
+    }
+
+    exclude_keys = {
+        _card_id_key(card_id)
+        for card_id in force_exclude_card_ids
+        if _card_id_key(card_id)
+    }
+
+    overlap = (
+        include_keys
+        & exclude_keys
+    )
+
+    if overlap:
+        raise ValueError(
+            "A card cannot be both Force Include and Force Exclude."
+        )
+
+    # ------------------------------------------------------------------
+    # FORCE EXCLUDE
+    # ------------------------------------------------------------------
+    if exclude_keys and "Card ID" in df.columns:
+        df = df[
+            ~df["Card ID"]
+            .apply(_card_id_key)
+            .isin(exclude_keys)
+        ].copy()
 
     # ------------------------------------------------------------------
     # TWO-WAY SCORING
@@ -137,18 +490,76 @@ def build_regular_roster(
         max_listed_dh=max_listed_dh,
     )
 
+    # ------------------------------------------------------------------
+    # FORCE INCLUDE
+    # ------------------------------------------------------------------
+    forced_df = _prepare_forced_cards(
+        df=df,
+        force_include_card_ids=force_include_card_ids,
+        total_pitchers=total_pitchers,
+        use_dh=use_dh,
+        variant_limit=variant_limit,
+        listed_group_limits=listed_group_limits,
+    )
+
     used_ids: Set[object] = set()
     used_players: Set[str] = set()
     used_variants: List[object] = []
 
-    current_roster = pd.DataFrame()
+    if forced_df.empty:
+        current_roster = pd.DataFrame()
+    else:
+        current_roster = forced_df.copy()
+
+        used_ids.update(
+            forced_df["Card ID"].tolist()
+        )
+
+        used_players.update(
+            forced_df["PlayerName"].tolist()
+        )
+
+        for _, row in forced_df.iterrows():
+            if _is_variant_row(row):
+                used_variants.append(
+                    row.get(
+                        "Card ID"
+                    )
+                )
+
+    forced_pitcher_count = 0
+    forced_sp_count = 0
+
+    if not current_roster.empty:
+        forced_pitcher_count = int(
+            current_roster[
+                "PitcherSelectionRole"
+            ].isin(
+                ["SP", "RP"]
+            ).sum()
+        )
+
+        forced_sp_count = int(
+            (
+                current_roster[
+                    "PitcherSelectionRole"
+                ]
+                == "SP"
+            ).sum()
+        )
 
     # ------------------------------------------------------------------
     # 1. SELECT STARTING PITCHERS
     # ------------------------------------------------------------------
+    remaining_min_starters = max(
+        min_starters
+        - forced_sp_count,
+        0,
+    )
+
     df_sp = select_starting_pitchers(
         df=df,
-        min_starters=min_starters,
+        min_starters=remaining_min_starters,
         min_control=min_control,
         used_ids=used_ids,
         used_players=used_players,
@@ -181,9 +592,9 @@ def build_regular_roster(
             )
         )
 
-        # Internal role marker used by the handedness repair pass.
         df_sp["RosterGroup"] = "Pitcher"
         df_sp["PitcherSelectionRole"] = "SP"
+        df_sp["ForceIncluded"] = False
 
         current_roster = pd.concat(
             [
@@ -191,14 +602,21 @@ def build_regular_roster(
                 df_sp,
             ],
             ignore_index=True,
+            sort=False,
         )
 
     # ------------------------------------------------------------------
     # 2. SELECT RELIEVERS / CLOSERS
     # ------------------------------------------------------------------
-    remaining_pitchers = (
+    currently_selected_pitchers = (
+        forced_pitcher_count
+        + len(df_sp)
+    )
+
+    remaining_pitchers = max(
         total_pitchers
-        - len(df_sp)
+        - currently_selected_pitchers,
+        0,
     )
 
     df_rp = select_additional_pitchers(
@@ -236,9 +654,9 @@ def build_regular_roster(
             )
         )
 
-        # Internal role marker used by the handedness repair pass.
         df_rp["RosterGroup"] = "Pitcher"
         df_rp["PitcherSelectionRole"] = "RP"
+        df_rp["ForceIncluded"] = False
 
         current_roster = pd.concat(
             [
@@ -246,6 +664,44 @@ def build_regular_roster(
                 df_rp,
             ],
             ignore_index=True,
+            sort=False,
+        )
+
+    # ------------------------------------------------------------------
+    # VERIFY EXACT PITCHER COUNT
+    # ------------------------------------------------------------------
+    actual_pitcher_count = 0
+
+    if not current_roster.empty:
+        actual_pitcher_count = int(
+            current_roster[
+                "PitcherSelectionRole"
+            ].isin(
+                ["SP", "RP"]
+            ).sum()
+        )
+
+    if actual_pitcher_count < total_pitchers:
+        raise ValueError(
+            f"No complete regular roster could be created. "
+            f"Only {actual_pitcher_count} of the requested "
+            f"{total_pitchers} pitcher spots could be filled."
+        )
+
+    actual_sp_count = int(
+        (
+            current_roster[
+                "PitcherSelectionRole"
+            ]
+            == "SP"
+        ).sum()
+    )
+
+    if actual_sp_count < min_starters:
+        raise ValueError(
+            f"No complete regular roster could be created. "
+            f"Only {actual_sp_count} starting pitchers could be selected "
+            f"but the roster requires at least {min_starters}."
         )
 
     # ------------------------------------------------------------------
@@ -285,9 +741,9 @@ def build_regular_roster(
             )
         )
 
-        # Internal role marker used by the handedness repair pass.
         df_hitters["RosterGroup"] = "Hitter"
         df_hitters["PitcherSelectionRole"] = ""
+        df_hitters["ForceIncluded"] = False
 
         current_roster = pd.concat(
             [
@@ -295,6 +751,7 @@ def build_regular_roster(
                 df_hitters,
             ],
             ignore_index=True,
+            sort=False,
         )
 
     if current_roster.empty:
@@ -342,6 +799,7 @@ def build_regular_roster(
             df_backups["StartingLineup"] = ""
             df_backups["RosterGroup"] = "Hitter"
             df_backups["PitcherSelectionRole"] = ""
+            df_backups["ForceIncluded"] = False
 
             current_roster = pd.concat(
                 [
@@ -349,6 +807,7 @@ def build_regular_roster(
                     df_backups,
                 ],
                 ignore_index=True,
+                sort=False,
             )
 
     current_roster["StartingLineup"] = (
@@ -364,6 +823,13 @@ def build_regular_roster(
             f"No complete regular roster could be created. "
             f"Only {len(current_roster)} of "
             f"{TOTAL_ROSTER_SIZE} roster spots were filled."
+        )
+
+    if len(current_roster) > TOTAL_ROSTER_SIZE:
+        raise ValueError(
+            f"The roster builder produced {len(current_roster)} players "
+            f"instead of {TOTAL_ROSTER_SIZE}. Check the Force Include "
+            f"settings and roster configuration."
         )
 
     # ------------------------------------------------------------------
@@ -451,5 +917,13 @@ def build_roster(df, roster_cfg):
         minimum_left_pitchers=roster_cfg.get(
             "minimum_left_pitchers",
             0,
+        ),
+        force_include_card_ids=roster_cfg.get(
+            "force_include_card_ids",
+            [],
+        ),
+        force_exclude_card_ids=roster_cfg.get(
+            "force_exclude_card_ids",
+            [],
         ),
     )

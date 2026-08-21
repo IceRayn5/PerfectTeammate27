@@ -414,26 +414,66 @@ def _add_starting_flags(
     if sp_candidates.empty:
         return df
 
+    # Forced SPs stay SP regardless of score.
+    forced_sp_indices = []
+
+    if "ForceIncluded" in sp_candidates.columns:
+        forced_mask = (
+            sp_candidates["ForceIncluded"]
+            .fillna(False)
+            .astype(bool)
+        )
+
+        if "PitcherSelectionRole" in sp_candidates.columns:
+            forced_mask = (
+                forced_mask
+                & (
+                    sp_candidates["PitcherSelectionRole"]
+                    == "SP"
+                )
+            )
+
+        forced_sp_indices = (
+            sp_candidates[forced_mask]
+            .index
+            .tolist()
+        )
+
     sp_candidates["_SortScore_SP"] = (
         score_sp.loc[sp_candidates.index]
     )
 
-    sp_candidates = sp_candidates.sort_values(
+    remaining_candidates = sp_candidates.drop(
+        index=forced_sp_indices,
+        errors="ignore",
+    ).sort_values(
         "_SortScore_SP",
         ascending=False,
     )
 
-    starters = sp_candidates.head(min_sp)
+    num_more_needed = max(
+        min_sp - len(forced_sp_indices),
+        0,
+    )
+
+    starter_indices = (
+        forced_sp_indices
+        + remaining_candidates
+        .head(num_more_needed)
+        .index
+        .tolist()
+    )
 
     df.loc[
         df["StartingLineup"] == "SP",
         "StartingLineup",
     ] = ""
 
-    df.loc[
-        starters.index,
-        "StartingLineup",
-    ] = "SP"
+    if starter_indices:
+        df.loc[
+            starter_indices,
+            "StartingLineup",
+        ] = "SP"
 
     return df
 
@@ -508,6 +548,14 @@ def build_and_format_regular_roster(
         minimum_left_pitchers=roster_cfg.get(
             "minimum_left_pitchers",
             0,
+        ),
+        force_include_card_ids=roster_cfg.get(
+            "force_include_card_ids",
+            [],
+        ),
+        force_exclude_card_ids=roster_cfg.get(
+            "force_exclude_card_ids",
+            [],
         ),
     )
 

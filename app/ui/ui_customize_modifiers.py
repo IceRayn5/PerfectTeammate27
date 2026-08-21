@@ -1,7 +1,10 @@
 # app/ui/ui_customize_modifiers.py
 
+import csv
+import re
+
 import customtkinter as ctk
-from tkinter import StringVar
+from tkinter import StringVar, filedialog
 from app.backend import customization
 
 
@@ -179,7 +182,23 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             command=self.reset_defaults,
             width=160
         )
-        self.btn_reset.pack(side="left")
+        self.btn_reset.pack(side="left", padx=(0, 8))
+
+        self.btn_export_csv = ctk.CTkButton(
+            bottom,
+            text="Export All Profiles to CSV",
+            command=self.export_profiles_to_csv,
+            width=190
+        )
+        self.btn_export_csv.pack(side="left", padx=4)
+
+        self.btn_import_csv = ctk.CTkButton(
+            bottom,
+            text="Import Profiles from CSV",
+            command=self.import_profiles_from_csv,
+            width=190
+        )
+        self.btn_import_csv.pack(side="left", padx=4)
 
         self.btn_return = ctk.CTkButton(
             bottom,
@@ -390,6 +409,514 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             "Defaults loaded into UI.\nClick Save or Save As to apply them to a profile."
         )
         self._mark_changed()
+
+    # ------------------------------------------------------------
+    # PROFILE CSV IMPORT / EXPORT
+    # ------------------------------------------------------------
+    CSV_SCHEMA_VERSION = "1"
+
+    @staticmethod
+    def _csv_clean_token(value):
+        """
+        Convert display labels into stable, machine-friendly CSV tokens.
+
+        Examples:
+            "Defense - Infield" -> "DefenseInfield"
+            "Avoid Ks" -> "AvoidKs"
+            "1B" -> "1B"
+        """
+        text = str(value).strip()
+        return re.sub(r"[^A-Za-z0-9]+", "", text)
+
+    def _modifier_csv_columns(self):
+        """
+        Return modifier column definitions in one fixed, deterministic order.
+
+        Each tuple is:
+            (column_header, section, stat, position)
+
+        Header format:
+            Section_Position_Stat
+
+        Examples:
+            Batting_1B_Contact
+            Speed_CF_Baserunning
+            Pitching_SP_Control
+        """
+        columns = []
+
+        for section, stats in self.stats.items():
+            section_token = self._csv_clean_token(section)
+
+            for position in self.positions[section]:
+                position_token = self._csv_clean_token(position)
+
+                for stat in stats:
+                    stat_token = self._csv_clean_token(stat)
+
+                    header = (
+                        f"{section_token}_"
+                        f"{position_token}_"
+                        f"{stat_token}"
+                    )
+
+                    columns.append(
+                        (
+                            header,
+                            section,
+                            stat,
+                            position,
+                        )
+                    )
+
+        return columns
+
+    def _all_profile_names_for_export(self):
+        names = customization.list_profiles() or []
+
+        cleaned = []
+        seen = set()
+
+        if "Default" not in seen:
+            cleaned.append("Default")
+            seen.add("Default")
+
+        for name in names:
+            name = str(name).strip()
+
+            if not name or name in seen:
+                continue
+
+            cleaned.append(name)
+            seen.add(name)
+
+        return cleaned
+
+    @staticmethod
+    def _format_modifier_csv_value(value):
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            numeric = 0.0
+
+        return f"{numeric:.2f}"
+
+    def export_profiles_to_csv(self):
+        """
+        Export every modifier profile to one CSV.
+
+        One row = one complete profile.
+        No profile is deleted or modified by export.
+        """
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="Export Modifier Profiles",
+            defaultextension=".csv",
+            filetypes=[
+                ("CSV Files", "*.csv"),
+                ("All Files", "*.*"),
+            ],
+            initialfile="Perfect_Teammate_Modifier_Profiles.csv",
+        )
+
+        if not path:
+            return
+
+        modifier_columns = self._modifier_csv_columns()
+
+        fieldnames = [
+            "SchemaVersion",
+            "ProfileName",
+        ] + [
+            header
+            for header, _section, _stat, _position
+            in modifier_columns
+        ]
+
+        profile_names = self._all_profile_names_for_export()
+
+        rows = []
+
+        for profile_name in profile_names:
+            profile_data = customization.load_profile(
+                profile_name
+            )
+
+            row = {
+                "SchemaVersion": self.CSV_SCHEMA_VERSION,
+                "ProfileName": profile_name,
+            }
+
+            for (
+                header,
+                section,
+                stat,
+                position,
+            ) in modifier_columns:
+                try:
+                    value = profile_data[
+                        section
+                    ][stat][position]
+                except (
+                    KeyError,
+                    TypeError,
+                ):
+                    raise ValueError(
+                        f"Profile '{profile_name}' is missing "
+                        f"{section} / {position} / {stat}."
+                    )
+
+                row[header] = (
+                    self._format_modifier_csv_value(
+                        value
+                    )
+                )
+
+            rows.append(row)
+
+        try:
+            with open(
+                path,
+                "w",
+                newline="",
+                encoding="utf-8-sig",
+            ) as csv_file:
+                writer = csv.DictWriter(
+                    csv_file,
+                    fieldnames=fieldnames,
+                )
+
+                writer.writeheader()
+                writer.writerows(rows)
+
+        except Exception as exc:
+            self._show_message(
+                "Export Error",
+                str(exc),
+            )
+            return
+
+        self._show_message(
+            "Export Complete",
+            (
+                f"Exported {len(rows)} modifier "
+                f"{'profile' if len(rows) == 1 else 'profiles'}."
+            ),
+        )
+
+    @staticmethod
+    def _parse_modifier_import_value(
+        raw_value,
+        *,
+        profile_name,
+        column_name,
+    ):
+        text = str(
+            raw_value if raw_value is not None else ""
+        ).strip()
+
+        if text == "":
+            raise ValueError(
+                f"Profile '{profile_name}' has a blank value "
+                f"in column '{column_name}'."
+            )
+
+        try:
+            value = float(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Profile '{profile_name}' has a non-numeric value "
+                f"in column '{column_name}': {text}"
+            ) from exc
+
+        if value < 0.0 or value > 5.0:
+            raise ValueError(
+                f"Profile '{profile_name}' has {value} in "
+                f"'{column_name}'. Modifier values must be "
+                "between 0.00 and 5.00."
+            )
+
+        scaled = value * 4.0
+
+        if abs(
+            scaled - round(scaled)
+        ) > 1e-8:
+            raise ValueError(
+                f"Profile '{profile_name}' has {value} in "
+                f"'{column_name}'. Modifier values must use "
+                "0.25 increments."
+            )
+
+        return round(value, 2)
+
+    def import_profiles_from_csv(self):
+        """
+        Import modifier profiles from a PT modifier CSV.
+
+        Merge rules:
+        • New profile name -> create it.
+        • Existing profile name -> update it.
+        • Existing PT profile missing from CSV -> leave it alone.
+        • Default -> never overwrite.
+        • Any validation error -> write nothing.
+        """
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Import Modifier Profiles",
+            filetypes=[
+                ("CSV Files", "*.csv"),
+                ("All Files", "*.*"),
+            ],
+        )
+
+        if not path:
+            return
+
+        modifier_columns = self._modifier_csv_columns()
+
+        expected_headers = [
+            "SchemaVersion",
+            "ProfileName",
+        ] + [
+            header
+            for header, _section, _stat, _position
+            in modifier_columns
+        ]
+
+        try:
+            with open(
+                path,
+                "r",
+                newline="",
+                encoding="utf-8-sig",
+            ) as csv_file:
+                reader = csv.DictReader(
+                    csv_file
+                )
+
+                actual_headers = (
+                    reader.fieldnames or []
+                )
+
+                missing_headers = [
+                    header
+                    for header in expected_headers
+                    if header not in actual_headers
+                ]
+
+                if missing_headers:
+                    preview = ", ".join(
+                        missing_headers[:8]
+                    )
+
+                    if len(missing_headers) > 8:
+                        preview += (
+                            f", ... "
+                            f"({len(missing_headers)} missing)"
+                        )
+
+                    raise ValueError(
+                        "This CSV is missing required columns:\n"
+                        + preview
+                    )
+
+                parsed_profiles = []
+                profile_names_seen = set()
+
+                for row_number, row in enumerate(
+                    reader,
+                    start=2,
+                ):
+                    if not any(
+                        str(value or "").strip()
+                        for value in row.values()
+                    ):
+                        continue
+
+                    profile_name = str(
+                        row.get(
+                            "ProfileName",
+                            ""
+                        )
+                    ).strip()
+
+                    if not profile_name:
+                        raise ValueError(
+                            f"Row {row_number} has no ProfileName."
+                        )
+
+                    if profile_name in profile_names_seen:
+                        raise ValueError(
+                            f"Profile '{profile_name}' appears more "
+                            "than once in the CSV."
+                        )
+
+                    profile_names_seen.add(
+                        profile_name
+                    )
+
+                    schema_version = str(
+                        row.get(
+                            "SchemaVersion",
+                            ""
+                        )
+                    ).strip()
+
+                    if (
+                        schema_version
+                        != self.CSV_SCHEMA_VERSION
+                    ):
+                        raise ValueError(
+                            f"Profile '{profile_name}' uses schema "
+                            f"version '{schema_version}'. "
+                            f"PT expects version "
+                            f"{self.CSV_SCHEMA_VERSION}."
+                        )
+
+                    profile_data = {
+                        section: {
+                            stat: {}
+                            for stat in self.stats[section]
+                        }
+                        for section in self.stats
+                    }
+
+                    for (
+                        header,
+                        section,
+                        stat,
+                        position,
+                    ) in modifier_columns:
+                        value = (
+                            self._parse_modifier_import_value(
+                                row.get(header),
+                                profile_name=profile_name,
+                                column_name=header,
+                            )
+                        )
+
+                        profile_data[
+                            section
+                        ][stat][position] = value
+
+                    parsed_profiles.append(
+                        (
+                            profile_name,
+                            profile_data,
+                        )
+                    )
+
+        except Exception as exc:
+            self._show_message(
+                "Import Error",
+                (
+                    "Nothing was imported.\n\n"
+                    + str(exc)
+                ),
+            )
+            return
+
+        if not parsed_profiles:
+            self._show_message(
+                "Import Error",
+                "The CSV contains no modifier profiles.",
+            )
+            return
+
+        imported = 0
+        created = 0
+        updated = 0
+        skipped_default = 0
+
+        existing_profiles = set(
+            customization.list_profiles()
+            or []
+        )
+
+        try:
+            for (
+                profile_name,
+                profile_data,
+            ) in parsed_profiles:
+                if profile_name == "Default":
+                    skipped_default += 1
+                    continue
+
+                was_existing = (
+                    profile_name
+                    in existing_profiles
+                )
+
+                customization.save_profile(
+                    profile_name,
+                    profile_data,
+                )
+
+                imported += 1
+
+                if was_existing:
+                    updated += 1
+                else:
+                    created += 1
+                    existing_profiles.add(
+                        profile_name
+                    )
+
+        except Exception as exc:
+            self._show_message(
+                "Import Error",
+                (
+                    "The CSV passed validation, but PT encountered "
+                    "an error while saving profiles:\n\n"
+                    + str(exc)
+                ),
+            )
+            return
+
+        current_profile = (
+            self.profile_var.get().strip()
+            or "Default"
+        )
+
+        self.refresh_profile_list(
+            selected_name=current_profile
+        )
+
+        if (
+            current_profile != "Default"
+            and current_profile
+            in {
+                name
+                for name, _data
+                in parsed_profiles
+            }
+        ):
+            self.load_profile(
+                current_profile
+            )
+
+        if imported > 0:
+            self._mark_changed()
+
+        summary_lines = [
+            f"Created: {created}",
+            f"Updated: {updated}",
+        ]
+
+        if skipped_default:
+            summary_lines.append(
+                "Default skipped: "
+                f"{skipped_default}"
+            )
+
+        summary_lines.append(
+            "No existing profiles were deleted."
+        )
+
+        self._show_message(
+            "Import Complete",
+            "\n".join(summary_lines),
+        )
 
     # ------------------------------------------------------------
     # RETURN TO MENU WITH SCORING REFRESH
