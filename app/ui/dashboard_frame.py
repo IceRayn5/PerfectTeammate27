@@ -161,6 +161,13 @@ class DashboardFrame(ctk.CTkFrame):
 
         ctk.CTkLabel(status_box, text="System Status",
                      font=("Segoe UI", 20, "bold")).pack(pady=(5, 2))
+        ctk.CTkLabel(
+            status_box,
+            text=f"Perfect Teammate 27  |  v{APP_VERSION}",
+            font=("Segoe UI", 12),
+            text_color=("gray40", "gray70"),
+            height=18,
+        ).pack(pady=(0, 3))
         self.last_import_lbl = ctk.CTkLabel(status_box, text="No tracked import yet",
                                             font=("Segoe UI", 15), wraplength=420)
         self.last_import_lbl.pack()
