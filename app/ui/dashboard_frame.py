@@ -12,7 +12,7 @@ except ImportError:
     Image = None
 
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_OWNER = "IceRayn5"
 GITHUB_REPO = "PerfectTeammate27"
 LATEST_RELEASE_API = (
