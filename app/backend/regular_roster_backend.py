@@ -44,6 +44,12 @@ CARD_TYPE_MAP = {
     "(J) Veteran Presence":    10,
 }
 
+# Keep all three roster screens and the backend on the same labels.
+# Legacy saved Cap/Slot filters used a different display name for code 10.
+LEGACY_CARD_TYPE_LABELS = {"(J) Special Edition": "(J) Veteran Presence"}
+DEFAULT_START_YEAR = 1871
+DEFAULT_END_YEAR = 2026
+
 PITCHER_ROLE_LABELS = {
     11: "(A) Starting Pitcher",
     12: "(B) Relief Pitcher",
@@ -111,8 +117,8 @@ def apply_ui_filters(
     owned_only = filter_cfg.get("owned_only", True)
     selected_levels = filter_cfg.get("card_levels", [])
     selected_types = filter_cfg.get("card_types", [])
-    start_year = filter_cfg.get("start_year", 1873)
-    end_year = filter_cfg.get("end_year", 2026)
+    start_year = filter_cfg.get("start_year", DEFAULT_START_YEAR)
+    end_year = filter_cfg.get("end_year", DEFAULT_END_YEAR)
 
     # --------------------------------------------------------
     # OWNED FILTER
@@ -165,9 +171,13 @@ def apply_ui_filters(
     # CARD TYPE FILTER
     # --------------------------------------------------------
     if selected_types and "Card Type" in df.columns:
+        canonical_types = [
+            LEGACY_CARD_TYPE_LABELS.get(card_type, card_type)
+            for card_type in selected_types
+        ]
         allowed = [
             CARD_TYPE_MAP[card_type]
-            for card_type in selected_types
+            for card_type in canonical_types
             if card_type in CARD_TYPE_MAP
         ]
 

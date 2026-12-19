@@ -1,6 +1,9 @@
 import customtkinter as ctk
 from app.ui.ui_card_value_limits import CardValueLimits
 from app.ui.ui_builder_settings import BuilderSettingsMixin
+from app.backend.regular_roster_backend import (
+    CARD_TYPE_MAP, DEFAULT_START_YEAR, DEFAULT_END_YEAR,
+)
 from app.backend.card_value_limits import validate_roster_card_values
 from tkinter import StringVar
 from typing import List, Optional
@@ -417,18 +420,7 @@ class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
 
         self.type_vars = {}
 
-        self.card_type_options = [
-            "(A) MLB Live Card",
-            "(B) Negro League Star",
-            "(C) Rookie Sensation",
-            "(D) All-Time Legend",
-            "(E) Historical All-Star",
-            "(F) Future Legend",
-            "(G) Snapshot",
-            "(H) Unsung Heroes",
-            "(I) Hardware Heroes",
-            "(J) Special Edition",
-        ]
+        self.card_type_options = list(CARD_TYPE_MAP)
 
         type_scroll = ctk.CTkScrollableFrame(
             types_frame,
@@ -521,10 +513,10 @@ class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
         )
 
         self.start_year_var = StringVar(
-            value="1873"
+            value=str(DEFAULT_START_YEAR)
         )
         self.end_year_var = StringVar(
-            value="2026"
+            value=str(DEFAULT_END_YEAR)
         )
 
         yr = ctk.CTkFrame(right_frame)
@@ -1721,8 +1713,8 @@ class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
             var.set(value)
 
     def _reset_years(self):
-        self.start_year_var.set("1873")
-        self.end_year_var.set("2026")
+        self.start_year_var.set(str(DEFAULT_START_YEAR))
+        self.end_year_var.set(str(DEFAULT_END_YEAR))
 
     def _safe_int(
         self,
@@ -1818,7 +1810,7 @@ class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
             TypeError,
             ValueError,
         ):
-            start_year = 1873
+            start_year = DEFAULT_START_YEAR
 
         try:
             end_year = int(
@@ -1828,7 +1820,7 @@ class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
             TypeError,
             ValueError,
         ):
-            end_year = 2026
+            end_year = DEFAULT_END_YEAR
 
         return {
             "owned_only": owned_only,

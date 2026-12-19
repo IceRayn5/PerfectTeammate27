@@ -492,6 +492,22 @@ def build_regular_roster(
         listed_group_limits=listed_group_limits,
     )
 
+    # The Regular selector requires a positive DH score. Catch an empty
+    # DH score pool before it can return a lineup without the required DH.
+    if use_dh:
+        dh_scores = pd.to_numeric(
+            df.get("Score_DH", pd.Series(0, index=df.index)),
+            errors="coerce",
+        ).fillna(0)
+        if not dh_scores.gt(0).any():
+            raise ValueError(
+                "Designated Hitter (DH) is enabled, but no eligible card has "
+                "a positive DH score. Check the active profile's DH modifiers "
+                "(all-zero DH weights can cause this), card filters and Force "
+                "Exclude selections. Disable DH only if the tournament does "
+                "not require one."
+            )
+
     used_ids: Set[object] = set()
     used_players: Set[str] = set()
     used_variants: List[object] = []

@@ -9,7 +9,7 @@ from app.backend.card_value_limits import parse_card_value_limits
 from app.backend.import_lookup import (
     load_import_data, normalize_card_id, get_card_search_display,
 )
-from app.backend.regular_roster_backend import apply_ui_filters
+from app.backend.regular_roster_backend import apply_ui_filters, LEGACY_CARD_TYPE_LABELS
 from app.backend.slot_distribution import derive_group_capacities, GROUPS, TIERS
 
 # Explicit inventory of inputs, not derived scores, result rows or search text.
@@ -134,6 +134,13 @@ class BuilderSettingsMixin:
         for key in ("variables", "levels", "types", "limits"):
             source = saved.get(key, {})
             if isinstance(source, dict):
+                if key == "types":
+                    # Preserve both checked and unchecked legacy selections.
+                    # A canonical value, when present, takes precedence.
+                    source = dict(source)
+                    for old_label, canonical_label in LEGACY_CARD_TYPE_LABELS.items():
+                        if old_label in source:
+                            source.setdefault(canonical_label, source[old_label])
                 for field in result[key]:
                     value = source.get(field)
                     if type(value) is type(result[key][field]):

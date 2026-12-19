@@ -1,6 +1,9 @@
 import customtkinter as ctk
 from app.ui.ui_card_value_limits import CardValueLimits
 from app.ui.ui_builder_settings import BuilderSettingsMixin
+from app.backend.regular_roster_backend import (
+    CARD_TYPE_MAP, DEFAULT_START_YEAR, DEFAULT_END_YEAR,
+)
 from tkinter import messagebox
 from typing import Dict, Any, List, Optional
 
@@ -395,18 +398,7 @@ class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
         )
         self.types_scroll.grid(row=1, column=0, sticky="nsew")
 
-        self.card_type_options = [
-            "(A) MLB Live Card",
-            "(B) Negro League Star",
-            "(C) Rookie Sensation",
-            "(D) All-Time Legend",
-            "(E) Historical All-Star",
-            "(F) Future Legend",
-            "(G) Snapshot",
-            "(H) Unsung Heroes",
-            "(I) Hardware Heroes",
-            "(J) Veteran Presence",
-        ]
+        self.card_type_options = list(CARD_TYPE_MAP)
 
         self.type_vars: Dict[str, ctk.BooleanVar] = {}
 
@@ -465,8 +457,8 @@ class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
         yr_frame.grid(row=1, column=0, sticky="ew")
         yr_frame.grid_columnconfigure((0, 1), weight=1)
 
-        self.start_year_var = ctk.StringVar(value="1873")
-        self.end_year_var = ctk.StringVar(value="2026")
+        self.start_year_var = ctk.StringVar(value=str(DEFAULT_START_YEAR))
+        self.end_year_var = ctk.StringVar(value=str(DEFAULT_END_YEAR))
 
         ctk.CTkLabel(
             yr_frame,
@@ -510,7 +502,7 @@ class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
 
         ctk.CTkLabel(
             right_frame,
-            text="Valid years: 1873 through 2026.",
+            text=f"Valid years: {DEFAULT_START_YEAR} through {DEFAULT_END_YEAR}.",
             font=("Segoe UI", 11),
         ).grid(row=2, column=0, sticky="w", pady=(2, 8))
 
@@ -1146,8 +1138,8 @@ class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
         self._on_filter_changed()
 
     def _reset_years(self):
-        self.start_year_var.set("1873")
-        self.end_year_var.set("2026")
+        self.start_year_var.set(str(DEFAULT_START_YEAR))
+        self.end_year_var.set(str(DEFAULT_END_YEAR))
         self._on_filter_changed()
 
     def _on_filter_changed(self):
@@ -1176,12 +1168,12 @@ class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
         try:
             start_year = int(self.start_year_var.get())
         except ValueError:
-            start_year = 1873
+            start_year = DEFAULT_START_YEAR
 
         try:
             end_year = int(self.end_year_var.get())
         except ValueError:
-            end_year = 2026
+            end_year = DEFAULT_END_YEAR
 
         return {
             "owned_only": owned_only,

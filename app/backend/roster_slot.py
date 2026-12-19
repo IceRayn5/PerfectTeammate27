@@ -1692,6 +1692,17 @@ def build_slot_roster(
                 # two-way cards. A listed DH may still fill its DH role.
                 pos_elig[(i, position)] = int(df.at[i, "Score_DH"] > 0)
 
+    if "DH" in lineup_positions and not any(
+        pos_elig.get((i, "DH"), 0) > 0 for i in idx
+    ):
+        raise ValueError(
+            "Designated Hitter (DH) is enabled, but no eligible card can "
+            "fill the DH lineup spot. Check the active profile's DH modifiers "
+            "(all-zero DH weights can cause this), card filters and Force "
+            "Exclude selections. Disable DH only if the tournament does not "
+            "require one."
+        )
+
     pos_score: Dict[tuple, float] = {}
 
     for i in idx:
