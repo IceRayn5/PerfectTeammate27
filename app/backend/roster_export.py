@@ -261,11 +261,12 @@ def _prepare_roster_entry(
             )
         )
 
-        group = (
-            "Pitchers"
-            if _is_pitcher_position(position)
-            else "Hitters"
+        team_role = _clean_text(row.get("TeamRole")).upper()
+        is_pitcher = (
+            team_role in {"SP", "RP"} if team_role
+            else _is_pitcher_position(position)
         )
+        group = "Pitchers" if is_pitcher else "Hitters"
 
         rows.append(
             {
@@ -342,8 +343,10 @@ def _build_summary_data(
                 "Position",
             )
 
-            is_pitcher = _is_pitcher_position(
-                position
+            team_role = _clean_text(row.get("TeamRole")).upper()
+            is_pitcher = (
+                team_role in {"SP", "RP"} if team_role
+                else _is_pitcher_position(position)
             )
 
             if is_pitcher:

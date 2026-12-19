@@ -1,15 +1,18 @@
 import customtkinter as ctk
+from app.ui.ui_card_value_limits import CardValueLimits
+from app.ui.ui_builder_settings import BuilderSettingsMixin
+from app.backend.card_value_limits import validate_roster_card_values
 from tkinter import StringVar
 from typing import List, Optional
 
 from app.backend.import_lookup import (
     load_import_data,
-    get_card_name,
+    search_card_choices,
     get_card_search_display,
 )
 
 
-class CapRosterBuilderFrame(ctk.CTkFrame):
+class CapRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
     """
     Full UI for the Cap Roster Builder page.
     Mirrors the Regular Roster Builder layout,
@@ -23,7 +26,6 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
         # ============================================================
         # ROSTER OVERRIDE STATE
         # ============================================================
-        self.override_df = load_import_data()
 
         self.force_include_ids: List[Optional[object]] = [
             None,
@@ -384,6 +386,11 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             sticky="ew",
             padx=2,
         )
+
+        self.card_value_limits = CardValueLimits(
+            levels_frame, lvl_scroll, lvl_btns,
+        )
+        self.card_value_limits.grid(row=3, column=0, sticky="ew", pady=(4, 5))
 
         # ------------------------------------------------------------
         # COLUMN 3 - CARD TYPES
@@ -1350,6 +1357,8 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             lambda *args: self._validate(),
         )
 
+        self._init_builder_settings(header, "Cap")
+
     # =================================================================
     # ROSTER OVERRIDE HELPERS
     # =================================================================
@@ -1517,36 +1526,19 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             combo.set("")
             return
 
-        if (
-            self.override_df is None
-            or self.override_df.empty
-        ):
-            combo.configure(
-                values=["No imported cards"],
-            )
+        # Read the current import at search time, not a snapshot from
+        # when the builder was first created. Match names in either
+        # order and Card IDs, just like Variant Entry.
+        if load_import_data().empty:
+            combo.configure(values=["No imported cards"])
             combo.set("No imported cards")
             return
 
-        results = []
-
-        for card_id in self.override_df.index:
-            try:
-                name = get_card_name(
-                    card_id
-                )
-            except Exception:
-                name = ""
-
-            if term not in name.casefold():
-                continue
-
-            results.append(
-                get_card_search_display(
-                    card_id
-                )
-            )
-
-        results = results[:100]
+        choices = search_card_choices(term)
+        results = [
+            get_card_search_display(card_id)
+            for card_id in list(choices.values())[:100]
+        ]
 
         if not results:
             results = ["No matches"]
@@ -1688,7 +1680,7 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
                 "and Force Exclude."
             )
 
-        return None
+        return self.unresolved_include_error()
 
     # =================================================================
     # UI HELPERS
@@ -1749,6 +1741,8 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
     # VALIDATE INPUTS
     # =================================================================
     def _validate(self):
+        if getattr(self, "_restoring_builder_settings", False):
+            return
         try:
             cap = int(
                 self.salary_cap_var.get()
@@ -1839,6 +1833,7 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
         return {
             "owned_only": owned_only,
             "card_levels": selected_levels,
+            **self.card_value_limits.config(),
             "card_types": selected_types,
             "start_year": start_year,
             "end_year": end_year,
@@ -1984,10 +1979,8 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
         )
 
         if override_error:
-            print(
-                "CAP BUILD ERROR:",
-                override_error,
-            )
+            from tkinter import messagebox
+            messagebox.showerror("Cap Roster Error", override_error, parent=self)
             return
 
         filter_cfg = self.get_filter_config()
@@ -2071,24 +2064,23 @@ class CapRosterBuilderFrame(ctk.CTkFrame):
             apply_ui_filters,
         )
 
-        filtered = apply_ui_filters(
-            pool,
-            filter_cfg,
-        )
-
         try:
+            filtered = apply_ui_filters(
+                pool,
+                filter_cfg,
+                force_include_card_ids=cfg.force_include_card_ids,
+            )
             roster_df, summary = (
                 build_cap_roster(
                     filtered,
                     cfg,
                 )
             )
+            validate_roster_card_values(roster_df, filter_cfg)
 
         except Exception as exc:
-            print(
-                "CAP BUILD ERROR:",
-                exc,
-            )
+            from tkinter import messagebox
+            messagebox.showerror("Cap Roster Error", str(exc))
             return
 
         ui_df = format_cap_roster_for_ui(

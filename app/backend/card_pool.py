@@ -182,6 +182,7 @@ def prepare_pool(
     file_path: Path,
     active_profile_name: str = "Default",
     debug_output: bool = False,
+    write_outputs: bool = True,
 ) -> pd.DataFrame:
     """
     Load, score, prepare, and save the active card pool.
@@ -210,6 +211,16 @@ def prepare_pool(
             dtype=str,
         )
 
+    return prepare_raw_pool(raw_df, active_profile_name, debug_output, write_outputs)
+
+
+def prepare_raw_pool(
+    raw_df: pd.DataFrame,
+    active_profile_name: str = "Default",
+    debug_output: bool = False,
+    write_outputs: bool = True,
+) -> pd.DataFrame:
+    """Score source data without overwriting the active cache during validation."""
     # ------------------------------------------------------------
     # 2. Run full scoring pipeline
     # ------------------------------------------------------------
@@ -232,6 +243,9 @@ def prepare_pool(
     # ------------------------------------------------------------
     # 4. Resolve output paths
     # ------------------------------------------------------------
+
+    if not write_outputs:
+        return scored_df
 
     project_root = Path(__file__).resolve().parents[2]
     data_dir = project_root / "data"

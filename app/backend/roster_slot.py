@@ -32,6 +32,8 @@ from typing import Any, Dict, Optional, Tuple
 import pandas as pd
 import pulp
 
+from app.backend.variant_entries import normalize_variant_level
+
 
 # ---------------------------------------------------------------------------
 # STRICTNESS / MODES
@@ -382,8 +384,7 @@ def _normalize_slot_pool_df(
     if "Level" in df.columns:
         df["Level"] = (
             df["Level"]
-            .fillna("None")
-            .astype(str)
+            .map(normalize_variant_level)
         )
     else:
         df["Level"] = "None"
@@ -1153,7 +1154,7 @@ def _normalize_listed_position_for_force(
     ):
         pass
 
-    return ""
+    return name_map.get(_normalize_position_text(raw_position).replace(" ", ""), "")
 
 
 def _forced_pitcher_role(
@@ -1615,8 +1616,13 @@ def build_slot_roster(
         .to_dict()
     )
 
+    # Listed pitchers must occupy a pitching slot, even if their
+    # batting score is positive.  Preserve two-way pitcher objective
+    # credit and allow hitter-listed two-way cards to fill SP/RP.
+    listed_positions = df.apply(_normalize_listed_position_for_force, axis=1)
+    listed_pitcher = listed_positions.eq("P")
     hitter_eligible = (
-        df["HitterCredit"] > 0
+        (df["HitterCredit"] > 0) & ~listed_pitcher
     ).astype(int).to_dict()
 
     is_ls_hitter = (
@@ -1679,6 +1685,12 @@ def build_slot_roster(
                 if flag_column in df.columns
                 else 0
             )
+            if listed_pitcher.at[i]:
+                pos_elig[(i, position)] = 0
+            elif position == "DH" and listed_positions.at[i] == "DH":
+                # Scoring's legacy role flags suppress batting flags on
+                # two-way cards. A listed DH may still fill its DH role.
+                pos_elig[(i, position)] = int(df.at[i, "Score_DH"] > 0)
 
     pos_score: Dict[tuple, float] = {}
 
@@ -2662,6 +2674,11 @@ def build_slot_roster(
 
     roster_df["OnRoster"] = 1
 
+    # Report and validate the same effective position flags the solver used.
+    for (index, position), eligible in pos_elig.items():
+        if index in roster_df.index:
+            roster_df.at[index, POSITION_FLAG_MAP[position]] = eligible
+
     forced_index_set = {
         item["index"]
         for item in forced_includes
@@ -2840,6 +2857,10 @@ def build_slot_roster(
         in cumulative_shortfall_vars.items()
     }
 
+    validation = validate_slot_roster(roster_df, config)
+    if not validation["ok"]:
+        raise RuntimeError("Invalid slot roster: " + "; ".join(validation["errors"]))
+
     summary = summarize_slot_roster(
         roster_df,
         config,
@@ -2853,6 +2874,9 @@ def build_slot_roster(
         premium_shortfall_usage=premium_shortfall_usage,
     )
 
+    summary["solver_status"] = status_text
+    summary["solution_status"] = pulp.LpSolution.get(problem.sol_status, "Unknown")
+    summary["objective_value"] = float(pulp.value(problem.objective))
     return roster_df, summary
 
 
@@ -3110,6 +3134,74 @@ def validate_slot_roster(
 
     errors: list[str] = []
     checks: Dict[str, bool] = {}
+
+    if "TeamRole" in df.columns:
+        roles = df["TeamRole"]
+        listed_pitchers = df.apply(
+            _normalize_listed_position_for_force, axis=1
+        ).eq("P")
+        misplaced = listed_pitchers & ~roles.isin(["SP", "RP"])
+        checks["listed_pitcher_roles"] = not misplaced.any()
+        if misplaced.any():
+            errors.append("Listed pitcher(s) assigned to hitter roles: " +
+                          ", ".join(df.loc[misplaced, "Card ID"].astype(str)))
+        checks["valid_roles"] = roles.isin(["SP", "RP", "Starter", "Bench"]).all()
+        if not checks["valid_roles"]:
+            errors.append("Unexpected roster role.")
+        checks["hitter_count"] = int(roles.isin(["Starter", "Bench"]).sum()) == (
+            config.roster_size - config.num_pitchers
+        )
+        if not checks["hitter_count"]:
+            errors.append("Actual hitter count does not match roster configuration.")
+        if "LineupPos" in df.columns:
+            starters = df.loc[roles.eq("Starter")]
+            lineup_ok = True
+            for _, row in starters.iterrows():
+                position = row["LineupPos"]
+                if position not in config.lineup_positions() or not row.get(
+                    POSITION_FLAG_MAP.get(position, ""), 0
+                ):
+                    lineup_ok = False
+            if df.loc[~roles.eq("Starter"), "LineupPos"].notna().any():
+                lineup_ok = False
+            checks["lineup_assignments"] = lineup_ok
+            if not lineup_ok:
+                errors.append("Invalid or ineligible starting lineup assignment.")
+        if "SelectedAsPitcher" in df.columns:
+            checks["pitcher_assignment_flag"] = (
+                pd.to_numeric(df["SelectedAsPitcher"], errors="coerce")
+                .eq(roles.isin(["SP", "RP"]).astype(int)).all()
+            )
+            if not checks["pitcher_assignment_flag"]:
+                errors.append("Pitcher assignment flags disagree with roster roles.")
+    if "Card ID" in df.columns:
+        checks["unique_card_ids"] = not df["Card ID"].duplicated().any()
+        if not checks["unique_card_ids"]:
+            errors.append("The roster contains duplicate Card IDs.")
+        selected_ids = df["Card ID"].map(_card_id_key)
+        include_ids = {_card_id_key(value) for value in config.force_include_card_ids}
+        exclude_ids = {_card_id_key(value) for value in config.force_exclude_card_ids}
+        include_ids.discard("")
+        exclude_ids.discard("")
+        checks["forced_includes"] = include_ids.issubset(set(selected_ids))
+        checks["forced_excludes"] = not bool(exclude_ids.intersection(selected_ids))
+        if not checks["forced_includes"]:
+            errors.append("One or more Force Include cards are missing.")
+        if not checks["forced_excludes"]:
+            errors.append("A Force Exclude card appears on the roster.")
+        if "TeamRole" in df.columns:
+            for _, row in df.loc[selected_ids.isin(include_ids)].iterrows():
+                listed = _normalize_listed_position_for_force(row)
+                role = row["TeamRole"]
+                valid = (
+                    role == _forced_pitcher_role(row) if listed == "P"
+                    else role == "Bench" or (
+                        role == "Starter" and row.get("LineupPos") == listed
+                    )
+                )
+                if not valid:
+                    checks["forced_includes"] = False
+                    errors.append(f"Force Include card {row['Card ID']} has the wrong assigned role.")
 
     if len(df) != config.roster_size:
         errors.append(

@@ -1,4 +1,5 @@
 import pandas as pd
+from app.backend.variant_entries import normalize_variant_level
 from typing import Set, List, Optional, Any
 
 from app.backend.roster_utils import (
@@ -46,18 +47,7 @@ def _is_variant_row(row: pd.Series) -> bool:
     Match the existing variant rule used by roster_utils:
     a card is a variant when Level is not blank / None.
     """
-    level = row.get("Level", "None")
-
-    if level is None:
-        return False
-
-    level_text = str(level).strip().casefold()
-
-    return level_text not in {
-        "",
-        "none",
-        "nan",
-    }
+    return normalize_variant_level(row.get("Level", "None")) != "None"
 
 
 def _normalize_pitcher_role(value: Any) -> str:
@@ -578,12 +568,9 @@ def build_regular_roster(
             df_sp["PlayerName"].tolist()
         )
 
-        if "Variant" in df_sp.columns:
-            used_variants.extend(
-                df_sp["Variant"]
-                .dropna()
-                .tolist()
-            )
+        # The selector already records actual variant Card IDs in
+        # used_variants. Do not append Variant cells (including blanks)
+        # again here.
 
         df_sp["StartingLineup"] = (
             df_sp.get(
@@ -640,12 +627,9 @@ def build_regular_roster(
             df_rp["PlayerName"].tolist()
         )
 
-        if "Variant" in df_rp.columns:
-            used_variants.extend(
-                df_rp["Variant"]
-                .dropna()
-                .tolist()
-            )
+        # The selector already records actual variant Card IDs in
+        # used_variants. Do not append Variant cells (including blanks)
+        # again here.
 
         df_rp["StartingLineup"] = (
             df_rp.get(
@@ -727,12 +711,9 @@ def build_regular_roster(
             df_hitters["PlayerName"].tolist()
         )
 
-        if "Variant" in df_hitters.columns:
-            used_variants.extend(
-                df_hitters["Variant"]
-                .dropna()
-                .tolist()
-            )
+        # The selector already records actual variant Card IDs in
+        # used_variants. Do not append Variant cells (including blanks)
+        # again here.
 
         df_hitters["StartingLineup"] = (
             df_hitters.get(
@@ -857,6 +838,13 @@ def build_regular_roster(
         current_roster["StartingLineup"]
         .fillna("")
     )
+
+    actual_variants = sum(_is_variant_row(row) for _, row in current_roster.iterrows())
+    if variant_limit is not None and variant_limit >= 0 and actual_variants > variant_limit:
+        raise ValueError(
+            f"Final regular roster contains {actual_variants} variants, "
+            f"exceeding the requested maximum of {variant_limit}."
+        )
 
     return current_roster.reset_index(
         drop=True

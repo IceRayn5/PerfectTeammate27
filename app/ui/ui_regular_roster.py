@@ -1,10 +1,12 @@
 import customtkinter as ctk
+from app.ui.ui_card_value_limits import CardValueLimits
+from app.ui.ui_builder_settings import BuilderSettingsMixin
 from tkinter import messagebox
 from typing import Dict, Any, List, Optional
 
 from app.backend.import_lookup import (
     load_import_data,
-    get_card_name,
+    search_card_choices,
     get_card_search_display,
 )
 
@@ -48,7 +50,7 @@ def get_card_value_style(card_value: int) -> Dict[str, Any]:
 #  REGULAR ROSTER BUILDER FRAME
 # ---------------------------------------------------------------------------
 
-class RegularRosterBuilderFrame(ctk.CTkFrame):
+class RegularRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
     """
     Screen where the user sets filters and roster configuration
     before building a regular roster.
@@ -61,7 +63,6 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         # ---------------------------------------------------------------
         # ROSTER OVERRIDE STATE
         # ---------------------------------------------------------------
-        self.override_df = load_import_data()
 
         self.force_include_ids: List[Optional[object]] = [None, None, None]
         self.force_exclude_ids: List[Optional[object]] = [None, None, None]
@@ -364,6 +365,11 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
             command=self._clear_all_levels,
             height=28,
         ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        self.card_value_limits = CardValueLimits(
+            levels_frame, self.levels_scroll, levels_btn_frame, on_change=self._on_filter_changed,
+        )
+        self.card_value_limits.grid(row=3, column=0, sticky="ew", pady=(4, 5))
 
         # --- Column 3: Card Type ---
         types_frame = ctk.CTkFrame(body_frame)
@@ -849,6 +855,7 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         self.bind("<Escape>", self._on_escape_key)
 
         self._update_match_count()
+        self._init_builder_settings(header_frame, "Regular")
 
     # ------------------------------------------------------------------
     #  OVERRIDE UI BUILDING
@@ -986,27 +993,19 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
             combo.set("")
             return
 
-        if self.override_df is None or self.override_df.empty:
+        # Read the current import at search time, not a snapshot from
+        # when the builder was first created. Match names in either
+        # order and Card IDs, just like Variant Entry.
+        if load_import_data().empty:
             combo.configure(values=["No imported cards"])
             combo.set("No imported cards")
             return
 
-        results = []
-
-        for card_id in self.override_df.index:
-            try:
-                name = get_card_name(card_id)
-            except Exception:
-                name = ""
-
-            if term not in name.casefold():
-                continue
-
-            results.append(
-                get_card_search_display(card_id)
-            )
-
-        results = results[:100]
+        choices = search_card_choices(term)
+        results = [
+            get_card_search_display(card_id)
+            for card_id in list(choices.values())[:100]
+        ]
 
         if not results:
             results = ["No matches"]
@@ -1110,7 +1109,7 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
                 "and Force Exclude."
             )
 
-        return None
+        return self.unresolved_include_error()
 
     # ------------------------------------------------------------------
     #  EVENT HANDLERS
@@ -1152,7 +1151,8 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         self._on_filter_changed()
 
     def _on_filter_changed(self):
-        self._update_match_count()
+        if not getattr(self, "_restoring_builder_settings", False):
+            self._update_match_count()
 
     # ------------------------------------------------------------------
     #  CONFIG BUILDERS
@@ -1186,6 +1186,7 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
         return {
             "owned_only": owned_only,
             "card_levels": selected_levels,
+            **self.card_value_limits.config(),
             "card_types": selected_types,
             "start_year": start_year,
             "end_year": end_year,
@@ -1310,6 +1311,9 @@ class RegularRosterBuilderFrame(ctk.CTkFrame):
                 self.match_label.configure(
                     text=f"Matching Players: {count}"
                 )
+                return
+            except ValueError as exc:
+                self.match_label.configure(text=f"Matching Players: {exc}")
                 return
             except Exception:
                 pass

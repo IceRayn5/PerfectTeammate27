@@ -138,7 +138,14 @@ def _derive_starting_lineup(
     ).upper()
 
     if _is_selected_as_pitcher(row):
-        return "SP" if team_role == "SP" else ""
+        if team_role == "SP":
+            return "SP"
+        # A hitter-listed two-way card assigned to relief needs an
+        # explicit RP marker; its original listed position stays intact.
+        label = make_position_label(row)
+        if team_role == "RP" and not label.startswith(("(A)", "(B)", "(C)")):
+            return "RP"
+        return ""
 
     lineup_pos = _normalize_text(
         row.get("LineupPos", "")
@@ -301,5 +308,6 @@ def format_cap_roster_for_ui(
             out[column] = ""
 
     return out[
-        ui_cols
+        ui_cols + [column for column in ("Card ID", "TeamRole", "SelectedAsPitcher")
+                   if column in out.columns and column not in ui_cols]
     ].copy()

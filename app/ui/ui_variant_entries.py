@@ -4,6 +4,7 @@ from tkinter import messagebox
 from app.backend.variant_entries import (
     get_all_variant_entries,
     delete_variant_entry,
+    normalize_variant_level,
 )
 
 from app.backend.import_lookup import (
@@ -12,6 +13,7 @@ from app.backend.import_lookup import (
 )
 
 from app.ui.ui_variant_form import VariantFormWindow
+from app.backend.variant_ratings import SUPPORTED_COLORS
 
 
 class VariantEntriesFrame(ctk.CTkFrame):
@@ -33,12 +35,13 @@ class VariantEntriesFrame(ctk.CTkFrame):
         "variant": 180,
     }
 
-    def __init__(self, master, on_return_to_main=None, **kwargs):
+    def __init__(self, master, on_return_to_main=None, on_variants_changed=None, **kwargs):
         super().__init__(master, **kwargs)
 
         self.selected_card_id = None
         self.selected_row_frame = None
         self.on_return_to_main = on_return_to_main or (lambda: None)
+        self.on_variants_changed = on_variants_changed or (lambda: None)
 
         # ------------------------------------------------------
         # Title
@@ -205,14 +208,18 @@ class VariantEntriesFrame(ctk.CTkFrame):
 
         for entry in raw_entries:
             cid_text = entry["card_id"]
-            variant = entry["variant"]
+            variant = normalize_variant_level(entry.get("level"))
+            if variant == "None":
+                variant = normalize_variant_level(entry.get("variant"))
+            if variant not in ("None", *SUPPORTED_COLORS):
+                variant = f"{variant} (correct)"
 
             try:
                 cid_lookup = int(cid_text)
             except (TypeError, ValueError):
                 cid_lookup = cid_text
 
-            name = get_card_name(cid_lookup) or ""
+            name = get_card_name(cid_lookup) or entry.get("name") or ""
             value = get_card_value(cid_lookup)
 
             if value is None:
@@ -313,11 +320,15 @@ class VariantEntriesFrame(ctk.CTkFrame):
     # ==========================================================
     # ADD / EDIT / DELETE
     # ==========================================================
+    def _after_variant_change(self):
+        self.on_variants_changed()
+        self.refresh_table()
+
     def _add_entry(self):
         VariantFormWindow(
             master=self,
             card_id=None,
-            on_save_callback=self.refresh_table,
+            on_save_callback=self._after_variant_change,
         )
 
     def _edit_entry(self):
@@ -331,7 +342,7 @@ class VariantEntriesFrame(ctk.CTkFrame):
         VariantFormWindow(
             master=self,
             card_id=self.selected_card_id,
-            on_save_callback=self.refresh_table,
+            on_save_callback=self._after_variant_change,
         )
 
     def _delete_entry(self):
@@ -351,4 +362,4 @@ class VariantEntriesFrame(ctk.CTkFrame):
             return
 
         delete_variant_entry(self.selected_card_id)
-        self.refresh_table()
+        self._after_variant_change()

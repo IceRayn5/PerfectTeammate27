@@ -2,6 +2,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List
 
 from app.ui.ui_regular_roster import get_card_value_style
+from app.backend.variant_entries import normalize_variant_level
 
 
 # ------------------------------------------------------------------
@@ -543,6 +544,7 @@ class CapRosterResultsFrame(ctk.CTkFrame):
             f"Roster Size: {roster_size} | "
             f"Pitchers: {pitcher_count} | "
             f"Hitters: {hitter_count} | "
+            f"Variants: {summary.get('num_variants', '?')} | "
             f"Team Score: {total_score:.2f} | "
             f"Total Salary: {total_salary} / {cap} | "
             f"Remaining Cap: {remaining}"
@@ -649,6 +651,9 @@ class CapRosterResultsFrame(ctk.CTkFrame):
         names depending on where it was formatted. Check every supported
         field instead of relying only on Level.
         """
+        if "Level" in row.index:
+            return "✓" if normalize_variant_level(row.get("Level")) != "None" else ""
+
         variant_columns = [
             "Level",
             "Variant",

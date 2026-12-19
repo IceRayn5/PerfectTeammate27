@@ -207,22 +207,34 @@ def save_profile(profile_name, data):
 
 def delete_profile(profile_name: str):
     _ensure_profiles_schema()
-
     name = (profile_name or "").strip()
-
     if not name or name == "Default":
         return
-
+    from app.backend.builder_settings import ensure_schema
     with _connect() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            DELETE FROM profiles
-            WHERE profile_name = ?;
-            """,
-            (name,),
-        )
-        conn.commit()
+        ensure_schema(conn)
+        conn.execute("DELETE FROM roster_builder_settings WHERE profile_name=?", (name,))
+        conn.execute("DELETE FROM profiles WHERE profile_name=?", (name,))
+
+
+def rename_profile(old_name, new_name):
+    """Move the named profile and all of its saved builder setups atomically."""
+    _ensure_profiles_schema()
+    new_name = (new_name or "").strip()
+    if old_name == "Default" or not new_name or new_name == "Default":
+        raise ValueError("Select a named profile and supply a new, non-Default name.")
+    if old_name == new_name:
+        return
+    from app.backend.builder_settings import ensure_schema
+    with _connect() as conn:
+        ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM profiles WHERE profile_name=?", (new_name,)).fetchone():
+            raise ValueError(f"Profile '{new_name}' already exists.")
+        cur = conn.execute("UPDATE profiles SET profile_name=? WHERE profile_name=?", (new_name, old_name))
+        if not cur.rowcount:
+            raise ValueError("Profile no longer exists.")
+        conn.execute("UPDATE roster_builder_settings SET profile_name=? WHERE profile_name=?", (new_name, old_name))
 
 
 # ------------------------------------------------------------

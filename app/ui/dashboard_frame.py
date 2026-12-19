@@ -12,7 +12,7 @@ except ImportError:
     Image = None
 
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_OWNER = "IceRayn5"
 GITHUB_REPO = "PerfectTeammate27"
 LATEST_RELEASE_API = (
@@ -144,62 +144,71 @@ class DashboardFrame(ctk.CTkFrame):
         )
         self.update_button.pack(pady=10)
 
-        right_stack = ctk.CTkFrame(self, corner_radius=10)
-        right_stack.grid(
-            row=0,
-            column=1,
-            sticky="n",
-            padx=20,
-            pady=20,
-        )
+        # Keep the original 750 x 750 logo and animation intact. Compact
+        # side-by-side status panels sit above it; scroll on shorter displays.
+        right_stack = ctk.CTkScrollableFrame(self, corner_radius=10)
+        right_stack.grid(row=0, column=1, sticky="nsew", padx=(0, 20), pady=20)
         right_stack.grid_columnconfigure(0, weight=1)
 
-        status_box = ctk.CTkFrame(right_stack, corner_radius=10)
-        status_box.grid(row=0, column=0, sticky="ew")
-        status_box.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(right_stack, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew")
+        top.grid_columnconfigure(0, weight=3)
+        top.grid_columnconfigure(1, weight=2)
+        status_box = ctk.CTkFrame(top, corner_radius=10)
+        status_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        activity_box = ctk.CTkFrame(top, corner_radius=10)
+        activity_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
-        ctk.CTkLabel(
-            status_box,
-            text="System Status",
-            font=("Segoe UI", 20, "bold"),
-        ).pack(pady=(10, 10))
+        ctk.CTkLabel(status_box, text="System Status",
+                     font=("Segoe UI", 20, "bold")).pack(pady=(5, 2))
+        self.last_import_lbl = ctk.CTkLabel(status_box, text="No tracked import yet",
+                                            font=("Segoe UI", 15), wraplength=420)
+        self.last_import_lbl.pack()
+        self.total_cards_lbl = ctk.CTkLabel(status_box, text="Owned: —",
+                                            font=("Segoe UI", 15))
+        self.total_cards_lbl.pack()
+        self.last_changes_lbl = ctk.CTkLabel(status_box, text="", font=("Segoe UI", 14), wraplength=420)
+        self.last_changes_lbl.pack()
+        self.path_lbl = ctk.CTkLabel(status_box, text="Current Import Path: (not set)",
+                                     font=("Segoe UI", 12), wraplength=425)
+        self.path_lbl.pack(padx=8)
+        self.import_changes_button = ctk.CTkButton(status_box, text="View Import Changes",
+                                                   command=self._open_import_changes)
+        self.import_changes_button.pack(pady=(3, 6))
 
-        self.last_import_lbl = ctk.CTkLabel(
-            status_box,
-            text="Last import: (none)",
-            font=("Segoe UI", 16),
-        )
-        self.last_import_lbl.pack(pady=5)
-
-        self.total_cards_lbl = ctk.CTkLabel(
-            status_box,
-            text="Total cards: 0",
-            font=("Segoe UI", 16),
-        )
-        self.total_cards_lbl.pack(pady=5)
-
-        self.path_lbl = ctk.CTkLabel(
-            status_box,
-            text="Current Import Path: (not set)",
-            font=("Segoe UI", 16),
-        )
-        self.path_lbl.pack(pady=5)
+        ctk.CTkLabel(activity_box, text="Recent Import Activity",
+                     font=("Segoe UI", 18, "bold")).pack(pady=(5, 2))
+        self.recent_labels = []
+        for _ in range(5):
+            label = ctk.CTkLabel(activity_box, text="", font=("Segoe UI", 13), anchor="w", height=21)
+            label.pack(anchor="w", padx=10)
+            self.recent_labels.append(label)
+        ctk.CTkButton(activity_box, text="Quick Card Lookup",
+                      command=self._open_quick_lookup).pack(pady=(3, 6))
 
         self._init_logo(right_stack)
         self.update_status_display()
+        self._status_job = self.after(60000, self._refresh_activity_day)
+
+    def _open_import_changes(self):
+        from app.ui.ui_collection import open_changes
+        open_changes(self)
+
+    def _open_quick_lookup(self):
+        from app.ui.ui_collection import open_lookup
+        open_lookup(self)
+
+    def _refresh_activity_day(self):
+        self.update_status_display()
+        self._status_job = self.after(60000, self._refresh_activity_day)
 
     def _run_import_with_refresh(self):
         self.controller.show_spinner("Importing card list...")
-
         try:
-            imported = self.controller.run_import()
-
-            if not imported:
-                return
-
-            self.controller.refresh_scoring()
-            self.update_status_display()
-
+            # run_import already scores the new collection. Re-scoring it
+            # here would unnecessarily repeat the work.
+            if self.controller.run_import():
+                self.update_status_display()
         finally:
             self.controller.hide_spinner()
 
@@ -979,27 +988,41 @@ class DashboardFrame(ctk.CTkFrame):
         self.update_status_display()
 
     def update_status_display(self):
+        from pathlib import Path
         from app.util.settings import Settings
+        from app.backend.collection_history import read_state, recent_days, summary_text
+        from app.ui.ui_collection import display_time
 
         settings = Settings()
+        try:
+            state = read_state()
+        except Exception as exc:
+            self.last_import_lbl.configure(text="Import tracking unavailable")
+            self.total_cards_lbl.configure(text="Owned: —")
+            self.last_changes_lbl.configure(text=str(exc))
+            self.path_lbl.configure(text=f"Current Import Path: {settings.import_path}")
+            self.import_changes_button.configure(state="disabled")
+            for label in self.recent_labels:
+                label.configure(text="—")
+            return
 
-        self.last_import_lbl.configure(
-            text=(
-                "Last import: "
-                f"{settings.last_import_timestamp or '(none)'}"
-            )
-        )
-
-        self.total_cards_lbl.configure(
-            text=(
-                "Total cards: "
-                f"{settings.total_cards_last_import}"
-            )
-        )
-
-        self.path_lbl.configure(
-            text=(
-                "Current Import Path: "
-                f"{settings.import_path}"
-            )
-        )
+        if state:
+            latest = state["latest"]
+            filename = Path(latest["source"]).name
+            self.last_import_lbl.configure(
+                text=f"Last Import: {display_time(latest['timestamp'])} · {filename}")
+            self.total_cards_lbl.configure(
+                text=f"Owned: {state['owned_count']:,} out of {state['catalog_count']:,}  ·  Copies: {state['total_copies']:,}")
+            text = summary_text(latest)
+            if latest["notices"]:
+                text += f" · {len(latest['notices'])} override notices"
+            self.last_changes_lbl.configure(text=text)
+            self.import_changes_button.configure(state="normal")
+        else:
+            self.last_import_lbl.configure(text="No tracked import yet")
+            self.total_cards_lbl.configure(text="Owned: —")
+            self.last_changes_lbl.configure(text="First successful import establishes the baseline.")
+            self.import_changes_button.configure(state="disabled")
+        self.path_lbl.configure(text=f"Current Import Path: {settings.import_path}")
+        for label, (day, summary) in zip(self.recent_labels, recent_days(state)):
+            label.configure(text=f"{day.strftime('%a, %b %d')}   {summary}")

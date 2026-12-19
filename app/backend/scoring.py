@@ -1,13 +1,14 @@
 # app/backend/scoring.py
 
 from pathlib import Path
-import sqlite3
 
 import numpy as np
 import pandas as pd
 
 from app.backend import customization
-from app.backend.variant_entries import DB_PATH
+from app.backend.variant_entries import get_all_variant_entries, normalize_variant_level
+from app.backend.import_lookup import normalize_card_id
+from app.backend.variant_ratings import apply_variant_ratings, APPLIED_MARKER
 
 
 # ================================================================
@@ -145,7 +146,6 @@ def normalize_masked(
 def calc_position_scores(
     df,
     modifiers_df,
-    variant_bonus,
     positions,
 ):
     df = df.copy()
@@ -201,16 +201,11 @@ def calc_position_scores(
             0,
         )
 
-        bonus = _to_numeric_series(
-            df.get("Bonus", 0),
-            default=0,
-        ).to_numpy()
-
         score = np.where(
             (base == 0)
             | (pa == 0),
             0,
-            base + bonus,
+            base,
         )
 
         df[f"Score_{pos}"] = (
@@ -223,7 +218,6 @@ def calc_position_scores(
 def calc_dh_score(
     df,
     modifiers_df,
-    variant_bonus,
 ):
     df = df.copy()
 
@@ -282,12 +276,7 @@ def calc_dh_score(
         mods,
     )
 
-    bonus = _to_numeric_series(
-        df.get("Bonus", 0),
-        default=0,
-    ).to_numpy()
-
-    score = raw + bonus
+    score = raw
 
     df["Score_DH"] = (
         normalize_0_2500(score)
@@ -530,7 +519,6 @@ def add_pitcher_derived_stats(
 def calc_starter_scores(
     df,
     pitch_mods,
-    variant_bonus,
 ):
     df = df.copy()
 
@@ -569,11 +557,6 @@ def calc_starter_scores(
         sp_weights,
     )
 
-    bonus = _to_numeric_series(
-        df.get("Bonus", 0),
-        default=0,
-    ).to_numpy()
-
     if "Pitcher Role" not in df.columns:
         df["Score_SP"] = 0.0
         return df
@@ -588,7 +571,7 @@ def calc_starter_scores(
 
     df["Score_SP"] = (
         normalize_masked(
-            raw + bonus,
+            raw,
             mask,
         )
     )
@@ -599,7 +582,6 @@ def calc_starter_scores(
 def calc_all_pitcher_scores(
     df,
     pitch_mods,
-    variant_bonus,
 ):
     df = df.copy()
 
@@ -711,14 +693,9 @@ def calc_all_pitcher_scores(
         pitcher_role == 13
     ]
 
-    bonus = _to_numeric_series(
-        df.get("Bonus", 0),
-        default=0,
-    ).to_numpy()
-
     df["Score_P"] = (
         normalize_masked(
-            raw + bonus,
+            raw,
             (
                 pos_rating > 0
             ).to_numpy(),
@@ -739,6 +716,8 @@ def calculate_score(
     lookup_df,
     variant_entries,
 ):
+    if APPLIED_MARKER in import_df.columns:
+        raise ValueError("Rescore from the original card list, not a previously scored pool.")
     df = import_df.copy()
 
     # Drop old scoring / variant artifacts
@@ -785,49 +764,6 @@ def calculate_score(
     )
 
     # ------------------------------------------------------------
-    # Variant bonus table
-    # ------------------------------------------------------------
-    if {
-        "Variant",
-        "Bonus",
-    }.issubset(
-        lookup_df.columns
-    ):
-        variant_bonus = (
-            lookup_df.loc[
-                :,
-                [
-                    "Variant",
-                    "Bonus",
-                ],
-            ]
-            .dropna()
-            .copy()
-        )
-
-        variant_bonus["Variant"] = (
-            _normalize_text_key(
-                variant_bonus["Variant"]
-            )
-        )
-
-        variant_bonus["Bonus"] = (
-            pd.to_numeric(
-                variant_bonus["Bonus"],
-                errors="coerce",
-            )
-            .fillna(0)
-        )
-
-    else:
-        variant_bonus = pd.DataFrame(
-            columns=[
-                "Variant",
-                "Bonus",
-            ]
-        )
-
-    # ------------------------------------------------------------
     # Merge SQLite variant_entries
     # ------------------------------------------------------------
     if "Card ID" not in df.columns:
@@ -837,8 +773,7 @@ def calculate_score(
         )
 
     df["Card ID"] = (
-        df["Card ID"]
-        .astype(str)
+        df["Card ID"].map(normalize_card_id)
     )
 
     ve = variant_entries.copy()
@@ -867,16 +802,18 @@ def calculate_score(
         ve.columns
     ):
         ve["Card ID"] = (
-            ve["Card ID"]
-            .astype(str)
+            ve["Card ID"].map(normalize_card_id)
         )
 
         ve["Level"] = (
-            ve["Level"]
-            .fillna("None")
-            .astype(str)
+            ve["Level"].map(normalize_variant_level)
         )
 
+        # Older saved rows may have a color in variant rather than level.
+        if "variant" in ve.columns:
+            fallback = ve["variant"].map(normalize_variant_level)
+            ve.loc[ve["Level"].eq("None"), "Level"] = fallback
+        ve = ve.drop_duplicates(subset=["Card ID"], keep="last")
         df = df.merge(
             ve[
                 [
@@ -893,9 +830,7 @@ def calculate_score(
         df["Level"] = "None"
     else:
         df["Level"] = (
-            df["Level"]
-            .fillna("None")
-            .astype(str)
+            df["Level"].map(normalize_variant_level)
         )
 
     # Auto-heal: if Variant exists but Level="None", set Level=Variant
@@ -922,36 +857,10 @@ def calculate_score(
     else:
         df["Variant"] = ""
 
-    # Map Level -> Bonus without merge collisions
-    if not variant_bonus.empty:
-        df["Level"] = (
-            _normalize_text_key(
-                df["Level"]
-            )
-        )
-
-        bonus_map = dict(
-            zip(
-                variant_bonus[
-                    "Variant"
-                ],
-                pd.to_numeric(
-                    variant_bonus[
-                        "Bonus"
-                    ],
-                    errors="coerce",
-                ).fillna(0.0),
-            )
-        )
-
-        df["Bonus"] = (
-            df["Level"]
-            .map(bonus_map)
-            .fillna(0.0)
-        )
-
-    else:
-        df["Bonus"] = 0.0
+    # One central application of estimated rating boosts, before modifiers.
+    # Keep the old Bonus output column at zero for cache/export compatibility.
+    df = apply_variant_ratings(df)
+    df["Bonus"] = 0.0
 
     # ------------------------------------------------------------
     # Hitter scoring
@@ -970,14 +879,12 @@ def calculate_score(
     df = calc_position_scores(
         df,
         modifiers_df,
-        variant_bonus,
         positions,
     )
 
     df = calc_dh_score(
         df,
         modifiers_df,
-        variant_bonus,
     )
 
     best_score_cols = [
@@ -1068,13 +975,11 @@ def calculate_score(
     df = calc_starter_scores(
         df,
         pitch_mods,
-        variant_bonus,
     )
 
     df = calc_all_pitcher_scores(
         df,
         pitch_mods,
-        variant_bonus,
     )
 
     return df
@@ -1125,24 +1030,9 @@ def run_full_scoring_pipeline(
 
     # Pull variant entries from the same persistent AppData database
     # used by the Variants screen.
-    with sqlite3.connect(
-        DB_PATH
-    ) as conn:
-        try:
-            variant_entries = (
-                pd.read_sql_query(
-                    """
-                    SELECT *
-                    FROM variant_entries
-                    """,
-                    conn,
-                )
-            )
-
-        except Exception:
-            variant_entries = (
-                pd.DataFrame()
-            )
+    # Use the same schema/migration path as Variant Entry; do not silently
+    # turn every saved variant into a normal card on a database error.
+    variant_entries = pd.DataFrame(get_all_variant_entries())
 
     return calculate_score(
         df_import,

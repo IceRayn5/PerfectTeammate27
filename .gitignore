@@ -139,3 +139,5 @@ settings.local.*
 app/data/debug_prepared_pool.csv
 app/data/import_raw.csv
 app/data/settings.json
+# Packaged Windows releases
+Perfect-Teammate-27-v*-Windows.zip

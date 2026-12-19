@@ -2,6 +2,10 @@ from typing import Dict, Any
 import pandas as pd
 
 from app.backend.roster_regular import build_regular_roster
+from app.backend.card_value_limits import (
+    parse_card_value_limits, numeric_card_value_mask,
+    validate_forced_card_values, validate_roster_card_values,
+)
 from app.backend.roster_utils import (
     get_player_name,
     get_all_alternates,
@@ -95,7 +99,13 @@ def _prefix_sort_key(label: str) -> str:
 def apply_ui_filters(
     scored_df: pd.DataFrame,
     filter_cfg: Dict[str, Any],
+    force_include_card_ids=(),
 ) -> pd.DataFrame:
+    minimum, maximum = parse_card_value_limits(filter_cfg)
+    numeric_active = minimum is not None or maximum is not None
+    validate_forced_card_values(
+        scored_df, force_include_card_ids, minimum, maximum
+    )
     df = scored_df.copy()
 
     owned_only = filter_cfg.get("owned_only", True)
@@ -126,7 +136,9 @@ def apply_ui_filters(
     # --------------------------------------------------------
     # LEVEL FILTER
     # --------------------------------------------------------
-    if selected_levels:
+    if numeric_active:
+        df = df.loc[numeric_card_value_mask(df, minimum, maximum)]
+    elif selected_levels:
         cv_col = None
 
         if "Card Value" in df.columns:
@@ -491,6 +503,7 @@ def build_and_format_regular_roster(
     filtered = apply_ui_filters(
         scored_df,
         filter_cfg,
+        force_include_card_ids=roster_cfg.get("force_include_card_ids", []),
     )
 
     if filtered.empty:
@@ -558,6 +571,8 @@ def build_and_format_regular_roster(
             [],
         ),
     )
+
+    validate_roster_card_values(roster_raw, filter_cfg)
 
     # 3. Starting lineup flags
     roster_with_flags = _add_starting_flags(

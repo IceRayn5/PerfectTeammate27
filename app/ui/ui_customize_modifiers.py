@@ -78,6 +78,8 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
 
         # Track whether the user changed any modifier
         self.modifiers_changed = False
+        self.weights_unsaved = False
+        self._loaded_weights = None
 
         # GLOBAL STAT DEFINITIONS
         self.stats = {
@@ -159,6 +161,8 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             right_group, text="Duplicate", width=100, command=self.duplicate_profile
         )
         self.btn_duplicate.pack(side="left", padx=4)
+        self.btn_rename = ctk.CTkButton(right_group, text="Rename", width=80, command=self.rename_profile)
+        self.btn_rename.pack(side="left", padx=4)
 
         # --------------------------------------------------------
         # TAB SYSTEM
@@ -218,6 +222,8 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
     def _mark_changed(self):
         self.modifiers_changed = True
         self.controller.modifiers_dirty = True
+        if self._loaded_weights is not None:
+            self.weights_unsaved = self._collect_profile_data() != self._loaded_weights
 
     # ------------------------------------------------------------
     #  BUILD TABLE FOR EACH SECTION
@@ -277,8 +283,10 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
         name = self.profile_var.get()
         if name == "Default":
             self.btn_delete.configure(state="disabled")
+            self.btn_rename.configure(state="disabled")
         else:
             self.btn_delete.configure(state="normal")
+            self.btn_rename.configure(state="normal")
 
     # ------------------------------------------------------------
     # APPLY PROFILE TO UI
@@ -302,16 +310,25 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
     def on_profile_selected(self, profile_name):
         self.load_profile(profile_name)
 
-    def load_profile(self, profile_name):
+    def load_profile(self, profile_name, *, approved=False, reload_builders=True):
+        outgoing = self.controller.active_profile_name
+        if not approved and reload_builders and not self.controller.approve_profile_switch():
+            self.profile_var.set(outgoing)
+            self._update_profile_buttons()
+            return False
         data = customization.load_profile(profile_name)
+        self._loaded_weights = None
+        self._apply_profile_data(customization.load_default_profile())
         self._apply_profile_data(data)
+        self._loaded_weights = self._collect_profile_data()
+        self.weights_unsaved = False
         self.profile_var.set(profile_name)
         self._update_profile_buttons()
-
-        # VERY IMPORTANT: tell controller which profile is active
-        self.controller.active_profile_name = profile_name
-        # Scoring should now use this profile on next refresh
-        self.controller.modifiers_dirty = True
+        if reload_builders:
+            self.controller.activate_profile(profile_name)
+        else:
+            self.controller.modifiers_dirty = True
+        return True
 
     def _collect_profile_data(self):
         profile = {}
@@ -339,66 +356,58 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
         data = self._collect_profile_data()
         customization.save_profile(name, data)
         self.refresh_profile_list(selected_name=name)
-        self._show_message("Saved", f"Profile '{name}' saved.")
+        self._loaded_weights = self._collect_profile_data()
+        self.weights_unsaved = False
+        self._show_message("Saved", f"Modifier weights for '{name}' saved. Roster settings were not changed.")
         self._mark_changed()
 
-    def save_as_profile(self):
-        current_name = self.profile_var.get().strip()
-        new_name = self._prompt_for_name("Save Profile As", default_text=current_name)
-
+    def _create_named_profile(self, title, default_text):
+        new_name = self._prompt_for_name(title, default_text=default_text)
         if not new_name:
             return
-
-        existing = customization.list_profiles() or []
-        if new_name in existing:
+        if new_name in customization.list_profiles():
             self._show_message("Error", f"Profile '{new_name}' already exists.")
             return
-
         data = self._collect_profile_data()
+        if not self.controller.approve_profile_switch():
+            return
         customization.save_profile(new_name, data)
         self.refresh_profile_list(selected_name=new_name)
-        self._show_message("Saved", f"Profile '{new_name}' created.")
+        self.load_profile(new_name, approved=True)
+        self._show_message("Saved", f"'{new_name}' created with modifier weights only.\nRoster builders start with standard defaults.")
 
-        # Switch active profile to the new one
-        self.controller.active_profile_name = new_name
-        self._mark_changed()
+    def save_as_profile(self):
+        self._create_named_profile("Save Weights As (New Roster Defaults)", self.profile_var.get().strip())
+
+    def duplicate_profile(self):
+        self._create_named_profile("Duplicate Weights As (New Roster Defaults)", self.profile_var.get().strip() + " Copy")
+
+    def rename_profile(self):
+        name = self.profile_var.get().strip()
+        if name == "Default":
+            return
+        new_name = self._prompt_for_name("Rename Profile", default_text=name)
+        if not new_name or new_name == name:
+            return
+        try:
+            customization.rename_profile(name, new_name)
+        except Exception as exc:
+            self._show_message("Rename Error", str(exc))
+            return
+        self.refresh_profile_list(selected_name=new_name)
+        self.controller.rename_active_profile(new_name)
+        self._show_message("Renamed", f"'{new_name}' retains its saved roster setups.")
 
     def delete_profile(self):
         name = self.profile_var.get().strip()
         if name == "Default":
             return
-
-        if not self._confirm("Delete Profile", f"Delete '{name}'?"):
+        if not self._confirm("Delete Profile", f"Delete '{name}' and all its saved roster settings?\nUnsaved working settings will also be discarded."):
             return
-
         customization.delete_profile(name)
         self.refresh_profile_list(selected_name="Default")
-        self.load_profile("Default")
+        self.load_profile("Default", approved=True)
         self._show_message("Deleted", f"Profile '{name}' deleted.")
-        self._mark_changed()
-
-    def duplicate_profile(self):
-        current_name = self.profile_var.get().strip()
-        new_name = self._prompt_for_name(
-            "Duplicate Profile As",
-            default_text=f"{current_name} Copy"
-        )
-
-        if not new_name:
-            return
-
-        existing = customization.list_profiles() or []
-        if new_name in existing:
-            self._show_message("Error", f"Profile '{new_name}' already exists.")
-            return
-
-        data = self._collect_profile_data()
-        customization.save_profile(new_name, data)
-        self.refresh_profile_list(selected_name=new_name)
-        self._show_message("Saved", f"Profile '{new_name}' created.")
-
-        # Switch active profile to the duplicated one
-        self.controller.active_profile_name = new_name
         self._mark_changed()
 
     def reset_defaults(self):
@@ -833,6 +842,11 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             or []
         )
 
+        if not self._confirm("Import Modifier Profiles",
+                "Update existing modifier weights by matching profile name?\n"
+                "Existing roster setups stay attached to those names. New names start with defaults."):
+            return
+
         try:
             for (
                 profile_name,
@@ -892,7 +906,7 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             }
         ):
             self.load_profile(
-                current_profile
+                current_profile, approved=True, reload_builders=False
             )
 
         if imported > 0:
@@ -910,7 +924,7 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
             )
 
         summary_lines.append(
-            "No existing profiles were deleted."
+            "No existing profiles were deleted. Existing roster settings were retained by profile name; CSV contains modifier weights only."
         )
 
         self._show_message(
@@ -928,6 +942,8 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
                 self.controller.refresh_scoring()
             except Exception as exc:
                 self._show_message("Error", str(exc))
+                self.controller.show_dashboard()
+                return
 
         self.modifiers_changed = False
         self.controller.modifiers_dirty = False
@@ -941,11 +957,11 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
         win.title(title)
         win.transient(self.controller)
         win.grab_set()
-        win.geometry("320x180")
+        win.geometry("460x220")
         win.update_idletasks()
 
         ctk.CTkLabel(win, text=text, font=("Segoe UI", 14),
-                     padx=20, pady=20).pack()
+                     padx=20, pady=20, wraplength=410).pack()
         ctk.CTkButton(
             win, text="OK", command=win.destroy, width=80
         ).pack(pady=(0, 15))
@@ -958,7 +974,7 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
         win.title(title)
         win.transient(self.controller)
         win.grab_set()
-        win.geometry("320x180")
+        win.geometry("460x220")
         win.update_idletasks()
 
         ctk.CTkLabel(
@@ -995,12 +1011,12 @@ class CustomizeModifiersFrame(ctk.CTkFrame):
         win.title(title)
         win.transient(self.controller)
         win.grab_set()
-        win.geometry("320x180")
+        win.geometry("460x220")
         win.update_idletasks()
 
         ctk.CTkLabel(
             win, text=text, font=("Segoe UI", 14),
-            padx=20, pady=20
+            padx=20, pady=20, wraplength=410
         ).pack()
 
         result = {"value": False}

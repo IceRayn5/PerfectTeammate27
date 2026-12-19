@@ -205,7 +205,7 @@ def add_or_update_variant(card_id: str, name: str, variant: str, level: str):
             INSERT INTO variant_entries (card_id, name, variant, level, timestamp)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(card_id) DO UPDATE SET
-                name      = excluded.name,
+                name      = COALESCE(NULLIF(excluded.name, ''), variant_entries.name),
                 variant   = excluded.variant,
                 level     = excluded.level,
                 timestamp = excluded.timestamp;
@@ -230,9 +230,22 @@ def delete_variant_entry(card_id: str):
         conn.commit()
 
 
+def normalize_variant_level(value) -> str:
+    """Canonicalize stored level text without inferring numeric/color mappings."""
+    text = str(value).strip()
+    if text.casefold() in {"", "none", "nan", "null", "<na>", "0", "0.0", "false", "no", "normal", "standard"}:
+        return "None"
+    if text.casefold() in {"red", "orange", "yellow", "green", "blue", "purple"}:
+        return text.title()
+    return text
+
+
 def card_has_variant(card_id: str) -> bool:
     variant, level = get_variant_for_card(card_id)
-    return variant is not None
+    return (
+        normalize_variant_level(level) != "None"
+        or normalize_variant_level(variant) != "None"
+    )
 
 
 # --------------------------------------------------------

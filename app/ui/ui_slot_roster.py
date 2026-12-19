@@ -1,12 +1,15 @@
 # app/ui/ui_slot_roster.py
 
 import customtkinter as ctk
+from app.ui.ui_card_value_limits import CardValueLimits
+from app.ui.ui_builder_settings import BuilderSettingsMixin
+from app.backend.card_value_limits import validate_roster_card_values
 from tkinter import StringVar
 from typing import List, Optional
 
 from app.backend.import_lookup import (
     load_import_data,
-    get_card_name,
+    search_card_choices,
     get_card_search_display,
 )
 
@@ -22,7 +25,7 @@ from app.backend.slot_distribution import (
 )
 
 
-class SlotRosterBuilderFrame(ctk.CTkFrame):
+class SlotRosterBuilderFrame(BuilderSettingsMixin, ctk.CTkFrame):
     """
     Input screen for the Slot Roster Builder.
 
@@ -38,7 +41,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         # ============================================================
         # ROSTER OVERRIDE STATE
         # ============================================================
-        self.override_df = load_import_data()
 
         self.force_include_ids: List[Optional[object]] = [
             None,
@@ -405,6 +407,11 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             sticky="ew",
             padx=2,
         )
+
+        self.card_value_limits = CardValueLimits(
+            levels_frame, level_scroll, level_buttons,
+        )
+        self.card_value_limits.grid(row=3, column=0, sticky="ew", pady=(4, 5))
 
         # ============================================================
         # CARD TYPE FILTER
@@ -1820,6 +1827,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             )
 
         self._validate()
+        self._init_builder_settings(header, "Slot")
 
     # ================================================================
     # ROSTER OVERRIDE HELPERS
@@ -1988,36 +1996,19 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             combo.set("")
             return
 
-        if (
-            self.override_df is None
-            or self.override_df.empty
-        ):
-            combo.configure(
-                values=["No imported cards"],
-            )
+        # Read the current import at search time, not a snapshot from
+        # when the builder was first created. Match names in either
+        # order and Card IDs, just like Variant Entry.
+        if load_import_data().empty:
+            combo.configure(values=["No imported cards"])
             combo.set("No imported cards")
             return
 
-        results = []
-
-        for card_id in self.override_df.index:
-            try:
-                name = get_card_name(
-                    card_id
-                )
-            except Exception:
-                name = ""
-
-            if term not in name.casefold():
-                continue
-
-            results.append(
-                get_card_search_display(
-                    card_id
-                )
-            )
-
-        results = results[:100]
+        choices = search_card_choices(term)
+        results = [
+            get_card_search_display(card_id)
+            for card_id in list(choices.values())[:100]
+        ]
 
         if not results:
             results = ["No matches"]
@@ -2160,7 +2151,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 "and Force Exclude."
             )
 
-        return None
+        return self.unresolved_include_error()
 
     # ================================================================
     # UI HELPERS
@@ -2518,6 +2509,8 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                     self._on_distribution_return,
                 )
 
+                variable.trace_add("write", lambda *_args, g=group, t=tier:
+                    self._record_distribution_edit(g, t))
                 self.distribution_vars[group][
                     tier
                 ] = variable
@@ -2714,16 +2707,13 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
 
         new_value = max(current + int(delta), 0)
 
-        self._distribution_edited_cells.add(
-            (group, tier)
-        )
-
         self._distribution_programmatic_update = True
         try:
             variable.set(str(new_value))
         finally:
             self._distribution_programmatic_update = False
 
+        self._record_distribution_edit(group, tier)
         self._validate()
 
     def _clear_distribution_to_zero(self):
@@ -2742,25 +2732,17 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
 
         self._validate()
 
-    def _mark_distribution_widget_edited(
-        self,
-        widget,
-    ):
+    def _record_distribution_edit(self, group, tier):
         if self._distribution_programmatic_update:
             return
-
-        for group in GROUPS:
-            for tier in self.distribution_active_tiers:
-                if (
-                    self.distribution_entries[
-                        group
-                    ][tier]
-                    is widget
-                ):
-                    self._distribution_edited_cells.add(
-                        (group, tier)
-                    )
-                    return
+        baseline = getattr(self, "_settings_baseline", {})
+        saved = baseline.get("grid", {}).get(group, {}).get(tier)
+        value = self.distribution_vars[group][tier].get().strip()
+        originally_pinned = [group, tier] in baseline.get("edited_cells", [])
+        if value == saved and not originally_pinned:
+            self._distribution_edited_cells.discard((group, tier))
+        else:
+            self._distribution_edited_cells.add((group, tier))
 
     def _select_distribution_entry(
         self,
@@ -2820,10 +2802,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         if self._distribution_programmatic_update:
             return
 
-        self._mark_distribution_widget_edited(
-            _event.widget
-        )
-
         self._validate()
 
     def _on_distribution_return(
@@ -2835,10 +2813,6 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         """
         if self._distribution_programmatic_update:
             return "break"
-
-        self._mark_distribution_widget_edited(
-            event.widget
-        )
 
         self._validate()
 
@@ -3229,6 +3203,8 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
     # SLOT INPUT VALIDATION
     # ================================================================
     def _validate(self):
+        if getattr(self, "_restoring_builder_settings", False):
+            return
         self.build_button.configure(
             state="disabled"
         )
@@ -3450,6 +3426,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
         return {
             "owned_only": owned_only,
             "card_levels": selected_levels,
+            **self.card_value_limits.config(),
             "card_types": selected_types,
             "start_year": start_year,
             "end_year": end_year,
@@ -3635,6 +3612,7 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
             filtered_pool = apply_ui_filters(
                 self.controller.scored_df,
                 filter_config,
+                force_include_card_ids=slot_config["force_include_card_ids"],
             )
 
             config = SlotRosterConfig(
@@ -3689,6 +3667,8 @@ class SlotRosterBuilderFrame(ctk.CTkFrame):
                 filtered_pool,
                 config,
             )
+
+            validate_roster_card_values(roster_df, filter_config)
 
             formatted_df = format_slot_roster_for_ui(
                 roster_df

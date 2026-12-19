@@ -45,6 +45,10 @@ def save_import_cache(df):
 # ============================================================
 def load_import_cache():
     """Return cached DataFrame or None if unavailable."""
+    from app.backend.collection_history import read_tracked_scored
+    tracked = read_tracked_scored()
+    if tracked is not None:
+        return tracked
     with _connect() as conn:
         cur = conn.cursor()
         cur.execute("SELECT json_data FROM import_cache WHERE id = 1;")

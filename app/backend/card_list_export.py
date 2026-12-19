@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.backend.variant_entries import DB_PATH, normalize_variant_level
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 DATA_DIR = PROJECT_ROOT / "data"
-DB_PATH = DATA_DIR / "perfect_teammate.db"
 EXPORT_PATH = DATA_DIR / "view_card_list.xlsx"
 
 
@@ -128,8 +129,11 @@ def _get_variant_card_ids(
             if card_id_column is None:
                 return set()
 
+            level_column = _find_sqlite_column(conn, "variant_entries", ["level", "variant"])
+            if level_column is None:
+                return set()
             query = (
-                f'SELECT "{card_id_column}" '
+                f'SELECT "{card_id_column}", "{level_column}" '
                 'FROM "variant_entries"'
             )
 
@@ -138,7 +142,7 @@ def _get_variant_card_ids(
             return {
                 normalized
                 for row in cursor.fetchall()
-                if row
+                if row and normalize_variant_level(row[1]) != "None"
                 for normalized in [
                     _normalize_card_id(row[0])
                 ]
@@ -547,17 +551,13 @@ def prepare_cardlist_dataframe(
         _normalize_card_id
     )
 
-    variant_ids = _get_variant_card_ids(
-        db_path
-    )
-
-    variant = card_id.apply(
-        lambda value: (
-            "Yes"
-            if value in variant_ids
-            else "No"
+    if "Level" in df.columns:
+        variant = df["Level"].map(normalize_variant_level).map(
+            lambda level: "Yes" if level != "None" else "No"
         )
-    )
+    else:
+        variant_ids = _get_variant_card_ids(db_path)
+        variant = card_id.map(lambda value: "Yes" if value in variant_ids else "No")
 
     # --------------------------------------------------------------
     # Final DataFrame

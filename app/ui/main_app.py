@@ -1,11 +1,9 @@
 # app/ui/main_app.py
 
 from pathlib import Path
-import sqlite3
 import sys
 
 import customtkinter as ctk
-import pandas as pd
 
 # --- UI Frames ---
 from app.ui.dashboard_frame import DashboardFrame
@@ -143,101 +141,10 @@ class App(ctk.CTk):
             )
             return
 
-        # Refresh Level from variant_entries in the database on startup.
-        try:
-            project_root = Path(__file__).resolve().parents[2]
-            db_path = (
-                project_root
-                / "data"
-                / "perfect_teammate.db"
-            )
-
-            with sqlite3.connect(db_path) as conn:
-                variant_entries = pd.read_sql_query(
-                    "SELECT * FROM variant_entries",
-                    conn,
-                )
-
-        except Exception:
-            variant_entries = pd.DataFrame()
-
-        if (
-            self.scored_df is not None
-            and not self.scored_df.empty
-        ):
-            df = self.scored_df.copy()
-
-            if not variant_entries.empty:
-                if (
-                    "Card ID" not in variant_entries.columns
-                    and "card_id" in variant_entries.columns
-                ):
-                    variant_entries["Card ID"] = (
-                        variant_entries["card_id"]
-                    )
-
-                if (
-                    "Level" not in variant_entries.columns
-                    and "level" in variant_entries.columns
-                ):
-                    variant_entries["Level"] = (
-                        variant_entries["level"]
-                    )
-
-                if (
-                    {"Card ID", "Level"}.issubset(
-                        variant_entries.columns
-                    )
-                    and "Card ID" in df.columns
-                ):
-                    df["Card ID"] = df["Card ID"].astype(str)
-
-                    variant_entries["Card ID"] = (
-                        variant_entries["Card ID"]
-                        .astype(str)
-                    )
-
-                    # Drop stale Level values and merge current DB values.
-                    df = df.drop(
-                        columns=["Level"],
-                        errors="ignore",
-                    )
-
-                    df = df.merge(
-                        variant_entries[["Card ID", "Level"]],
-                        on="Card ID",
-                        how="left",
-                    )
-
-                    df["Level"] = (
-                        df["Level"]
-                        .fillna("None")
-                        .astype(str)
-                    )
-
-                    # Sync Variant to Level for legacy rows when needed.
-                    if "Variant" in df.columns:
-                        df["Variant"] = (
-                            df["Variant"]
-                            .fillna("")
-                            .astype(str)
-                        )
-
-                        legacy_mask = (
-                            (df["Variant"] != "")
-                            & (df["Level"] == "None")
-                        )
-
-                        if legacy_mask.any():
-                            df.loc[
-                                legacy_mask,
-                                "Level",
-                            ] = df.loc[
-                                legacy_mask,
-                                "Variant",
-                            ]
-
-            self.scored_df = df
+        # Cached scores and their Level column are an inseparable snapshot.
+        # The current profile and persistent variant DB are applied together
+        # on scoring refresh, rather than merging stale project DB labels.
+        self.modifiers_dirty = True
 
     # =============================================================
     # Frame Creation
@@ -258,6 +165,7 @@ class App(ctk.CTk):
         variants = VariantEntriesFrame(
             self.container,
             on_return_to_main=self.show_dashboard,
+            on_variants_changed=self._on_variants_changed,
         )
         variants.grid(
             row=0,
@@ -400,6 +308,12 @@ class App(ctk.CTk):
         frame = self.frames.get(name)
 
         if frame:
+            self._visible_frame = name
+            if hasattr(frame, "refresh_builder_status"):
+                frame.refresh_override_displays()
+                frame.refresh_builder_status(force=True)
+                if frame.builder_kind == "Regular":
+                    frame._update_match_count()
             frame.tkraise()
 
     def get_frame(
@@ -410,9 +324,19 @@ class App(ctk.CTk):
 
     def show_dashboard(self):
         self.show_frame("DashboardFrame")
+        dashboard = self.frames.get("DashboardFrame")
+        if dashboard:
+            dashboard.update_status_display()
 
     def show_variant_entries(self):
+        frame = self.get_frame("VariantEntriesFrame")
+        if frame:
+            frame.refresh_table()
         self.show_frame("VariantEntriesFrame")
+
+    def _on_variants_changed(self):
+        # Refresh scores before the next card-list export or roster build.
+        self.modifiers_dirty = True
 
     def show_customize_modifiers(self):
         self.show_frame("CustomizeModifiersFrame")
@@ -428,6 +352,74 @@ class App(ctk.CTk):
 
     def get_active_profile_name(self) -> str:
         return self.active_profile_name
+
+    def roster_builders(self):
+        return [self.frames[name] for name in (
+            "RegularRosterBuilderFrame", "CapRosterBuilderFrame", "SlotRosterBuilderFrame"
+        ) if name in self.frames]
+
+    def _choose_builder_switch(self, names, can_save):
+        win = ctk.CTkToplevel(self)
+        win.title("Unsaved roster settings")
+        win.transient(self)
+        win.geometry("480x215")
+        win.grab_set()
+        outgoing = self.active_profile_name if can_save else "Default (built-in)"
+        detail = ("Save writes the changed setups to the outgoing profile only."
+                  if can_save else "There is no named outgoing profile. Discard the working settings or cancel.")
+        ctk.CTkLabel(win, text=f"{outgoing} has unsaved settings: {', '.join(names)}.\n\n{detail}",
+                     wraplength=440, justify="left").pack(fill="both", expand=True, padx=20, pady=15)
+        result = ["cancel"]
+        def choose(value):
+            result[0] = value
+            win.destroy()
+        row = ctk.CTkFrame(win)
+        row.pack(pady=12)
+        for name, value in (("Save", "save"), ("Discard", "discard"), ("Cancel", "cancel")):
+            ctk.CTkButton(row, text=name, width=100, command=lambda v=value: choose(v),
+                          state="disabled" if value == "save" and not can_save else "normal").pack(side="left", padx=4)
+        win.protocol("WM_DELETE_WINDOW", lambda: choose("cancel"))
+        win.wait_window()
+        return result[0]
+
+    def approve_profile_switch(self):
+        """One explicit decision for every changed outgoing builder."""
+        from tkinter import messagebox
+        from app.backend import builder_settings
+        dirty = [frame for frame in self.roster_builders() if frame.settings_dirty()]
+        if not dirty:
+            return True
+        name = self.active_profile_name
+        can_save = builder_settings.is_saved_profile(name)
+        choice = self._choose_builder_switch([f.builder_kind for f in dirty], can_save)
+        if choice == "discard":
+            return True
+        if choice != "save" or not can_save:
+            return False
+        try:
+            if any(f._settings_load_error or f._settings_profile != name for f in dirty):
+                raise ValueError("Cannot save one or more outgoing settings safely.")
+            setups = {f.builder_kind: f.validated_builder_settings() for f in dirty}
+            builder_settings.save_settings(name, setups)
+            for frame in dirty:
+                frame.mark_builder_saved(setups[frame.builder_kind])
+            return True
+        except Exception as exc:
+            messagebox.showerror("Settings not saved", str(exc), parent=self)
+            return False
+
+    def activate_profile(self, name):
+        self.active_profile_name = name
+        self.modifiers_dirty = True
+        for frame in self.roster_builders():
+            frame.load_builder_profile(name)
+
+    def rename_active_profile(self, name):
+        self.active_profile_name = name
+        self.modifiers_dirty = True
+        for frame in self.roster_builders():
+            frame._settings_profile = name
+            frame.refresh_builder_status(force=True)
 
     # =============================================================
     # Import Handler
@@ -462,28 +454,8 @@ class App(ctk.CTk):
         self.scored_df = scored_df
         self.modifiers_dirty = False
 
-        # Save a scored copy for refresh_scoring().
-        try:
-            project_root = Path(__file__).resolve().parents[2]
-            data_dir = project_root / "data"
-            data_dir.mkdir(parents=True, exist_ok=True)
-
-            stored_import = (
-                data_dir
-                / "import_raw.csv"
-            )
-
-            self.scored_df.to_csv(
-                stored_import,
-                index=False,
-                encoding="utf-8",
-            )
-
-        except Exception as exc:
-            print(
-                "WARNING: could not save import_raw.csv:",
-                exc,
-            )
+        # handle_import already saved data/import_raw.csv from the original
+        # export. Never overwrite that base file with scored/boosted ratings.
 
         try:
             messagebox.showinfo(
@@ -569,6 +541,7 @@ class App(ctk.CTk):
         filtered = apply_ui_filters(
             self.scored_df,
             filter_cfg,
+            force_include_card_ids=cap_cfg.get("force_include_card_ids", ()),
         )
 
         cfg = CapRosterConfig(
@@ -600,12 +573,15 @@ class App(ctk.CTk):
                 "variant_limit",
                 26,
             ),
+            force_include_card_ids=cap_cfg.get("force_include_card_ids", ()),
+            force_exclude_card_ids=cap_cfg.get("force_exclude_card_ids", ()),
         )
 
-        return build_cap_roster(
-            filtered,
-            cfg,
-        )
+        from app.backend.card_value_limits import validate_roster_card_values
+
+        roster, summary = build_cap_roster(filtered, cfg)
+        validate_roster_card_values(roster, filter_cfg)
+        return roster, summary
 
     # =============================================================
     # Central Scoring Refresh
@@ -618,8 +594,10 @@ class App(ctk.CTk):
         The current active profile is used so modifier and variant
         changes are included.
         """
-        from app.backend.card_pool import prepare_pool
+        from app.backend.card_pool import prepare_pool, prepare_raw_pool
+        from app.backend.collection_history import read_tracked_raw
 
+        raw = read_tracked_raw()
         project_root = Path(__file__).resolve().parents[2]
         data_dir = project_root / "data"
         stored_import = (
@@ -627,7 +605,7 @@ class App(ctk.CTk):
             / "import_raw.csv"
         )
 
-        if not stored_import.exists():
+        if raw is None and not stored_import.exists():
             raise RuntimeError(
                 "No stored import found.\n"
                 "Import a card list first so Perfect "
@@ -639,13 +617,14 @@ class App(ctk.CTk):
         )
 
         try:
-            fresh_df = prepare_pool(
-                stored_import,
-                active_profile_name=(
-                    self.active_profile_name
-                ),
-                debug_output=False,
-            )
+            if raw is not None:
+                fresh_df = prepare_raw_pool(
+                    raw, active_profile_name=self.active_profile_name, write_outputs=True,
+                )
+            else:
+                fresh_df = prepare_pool(
+                    stored_import, active_profile_name=self.active_profile_name, debug_output=False,
+                )
 
             self.scored_df = fresh_df
             self.modifiers_dirty = False

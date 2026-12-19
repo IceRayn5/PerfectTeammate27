@@ -1,4 +1,5 @@
 import pandas as pd
+from app.backend.variant_entries import normalize_variant_level
 from typing import Dict, List, Set, Optional, Any
 
 
@@ -340,7 +341,7 @@ def _is_variant_row(row: pd.Series) -> bool:
     A card is a variant ONLY if Level != 'None'.
     Variant column is ignored entirely to match cap roster logic.
     """
-    level = str(row.get("Level", "None")).strip()
+    level = normalize_variant_level(row.get("Level", "None"))
     return level != "None"
 
 

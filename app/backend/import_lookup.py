@@ -13,7 +13,24 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 IMPORT_PATH = PROJECT_ROOT / "data" / "ScoredOutput.xlsx"
 
+RAW_IMPORT_PATH = PROJECT_ROOT / "data" / "import_raw.csv"
 _import_df = None
+_import_signature = None
+
+
+def normalize_card_id(value):
+    text = str(value).strip()
+    if text.endswith(".0") and text[:-2].isdigit():
+        text = text[:-2]
+    return text
+
+
+def _name_part(row, *columns):
+    for column in columns:
+        value = row.get(column, "")
+        if pd.notna(value) and str(value).strip():
+            return str(value).strip()
+    return ""
 
 
 def _empty_import_df() -> pd.DataFrame:
@@ -32,35 +49,40 @@ def _empty_import_df() -> pd.DataFrame:
 # ------------------------------------------------------------
 def load_import_data(force_reload: bool = False) -> pd.DataFrame:
     """
-    Load ScoredOutput.xlsx, clean its column headers, and cache the result.
-
-    If ScoredOutput.xlsx does not exist yet, return an empty DataFrame.
-    This is expected on a new installation before the first card import.
+    Read the stored raw card list when present, otherwise ScoredOutput.xlsx.
+    Cache only while the source file fingerprint is unchanged. Lookup does
+    not depend on the active modifier profile or the last scoring refresh.
     """
-    global _import_df
+    global _import_df, _import_signature
 
-    if _import_df is not None and not force_reload:
-        # If cached data exists, use it normally.
-        if not _import_df.empty:
+    from app.backend.collection_history import collection_revision, read_tracked_raw
+    revision = collection_revision()
+    if revision is not None:
+        signature = ("tracked", revision)
+        if _import_df is not None and not force_reload and signature == _import_signature:
             return _import_df
-
-        # If the cached result is empty and the file still does not exist,
-        # continue returning the empty result.
-        if not IMPORT_PATH.exists():
-            return _import_df
-
-        # The file was created after the empty result was cached.
-        # Fall through and load it now.
-
-    if not IMPORT_PATH.exists():
-        _import_df = _empty_import_df()
+        df = read_tracked_raw()
+        df["Card ID"] = df["Card ID"].map(normalize_card_id)
+        _import_signature = signature
+        _import_df = df.set_index("Card ID", drop=False)
         return _import_df
 
-    df = pd.read_excel(
-        IMPORT_PATH,
-        sheet_name=0,
-        header=0,
-    )
+    path = RAW_IMPORT_PATH if RAW_IMPORT_PATH.exists() else IMPORT_PATH
+    try:
+        stat = path.stat()
+        signature = (path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+    except FileNotFoundError:
+        _import_df = _empty_import_df()
+        _import_signature = None
+        return _import_df
+
+    if _import_df is not None and not force_reload and signature == _import_signature:
+        return _import_df
+
+    if path.suffix.lower() == ".csv":
+        df = pd.read_csv(path, index_col=False, dtype={"Card ID": str})
+    else:
+        df = pd.read_excel(path, sheet_name=0, header=0)
 
     # Clean Excel and Unicode header artifacts.
     df.columns = [
@@ -78,6 +100,10 @@ def load_import_data(force_reload: bool = False) -> pd.DataFrame:
             f"Available columns:\n{df.columns.tolist()}"
         )
 
+    # Use text Card IDs consistently for integer, Excel-float and text callers.
+    df["Card ID"] = df["Card ID"].map(normalize_card_id)
+    df = df.drop_duplicates(subset=["Card ID"], keep="first")
+    _import_signature = signature
     # Use Card ID as the canonical lookup key.
     df = df.set_index(
         "Card ID",
@@ -99,19 +125,19 @@ def get_card_name(card_id: str) -> str:
     unavailable. Returns a blank string when no import data exists.
     """
     df = load_import_data()
+    card_id = normalize_card_id(card_id)
 
     if df.empty or card_id not in df.index:
         return ""
 
     row = df.loc[card_id]
 
-    last = str(
-        row.get("LastName", "")
-    ).strip()
+    return _card_name_from_row(row)
 
-    first = str(
-        row.get("FirstName", "")
-    ).strip()
+
+def _card_name_from_row(row):
+    last = _name_part(row, "LastName", "Last Name")
+    first = _name_part(row, "FirstName", "First Name")
 
     if last or first:
         return f"{last}, {first}".strip(", ")
@@ -121,10 +147,8 @@ def get_card_name(card_id: str) -> str:
         "Card Title",
         "Title",
     ]:
-        if column in df.columns:
-            title = str(
-                row.get(column, "")
-            ).strip()
+        if column in row.index:
+            title = _name_part(row, column)
 
             if title:
                 return title
@@ -139,6 +163,7 @@ def get_card_value(card_id: str) -> int:
     Returns zero when no import data exists or the card cannot be found.
     """
     df = load_import_data()
+    card_id = normalize_card_id(card_id)
 
     if df.empty or card_id not in df.index:
         return 0
@@ -161,6 +186,7 @@ def get_card_type(card_id: str) -> str:
     The imported card list stores Card Type as a numeric code.
     """
     df = load_import_data()
+    card_id = normalize_card_id(card_id)
 
     if df.empty or card_id not in df.index:
         return ""
@@ -199,6 +225,7 @@ def get_card_year(card_id: str) -> str:
     Return the card's year as display text.
     """
     df = load_import_data()
+    card_id = normalize_card_id(card_id)
 
     if df.empty or card_id not in df.index:
         return ""
@@ -266,3 +293,21 @@ def get_all_cards_with_names_and_values():
         )
 
     return results
+
+def search_card_choices(term: str) -> dict[str, str]:
+    """Return display labels mapped to card IDs from one import snapshot."""
+    term = term.strip().casefold()
+    if not term:
+        return {}
+    matches = {}
+    for cid, row in load_import_data().iterrows():
+        name = _card_name_from_row(row)
+        first_last = " ".join(reversed(name.split(", ")))
+        if term not in name.casefold() and term not in first_last.casefold() and term not in cid:
+            continue
+        try:
+            value = int(float(row.get("Card Value", 0)))
+        except (ValueError, TypeError):
+            value = 0
+        matches[f"{cid} – {name} – {value}"] = cid
+    return matches
